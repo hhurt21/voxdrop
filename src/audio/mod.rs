@@ -29,4 +29,6 @@ pub enum AudioEvent {
         to: String,
     },
     Error(String),
+    /// 聞き取りは続いている（自動で立て直した・注意だけ伝えたい）ときの知らせ。
+    Notice(String),
 }

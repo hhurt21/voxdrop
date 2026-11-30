@@ -3459,6 +3459,15 @@ fn main() -> wry::Result<()> {
                         },
                     );
                 }
+                AudioEvent::Notice(message) => {
+                    emit(
+                        &webview,
+                        &BackendEvent::Toast {
+                            level: "info".into(),
+                            message,
+                        },
+                    );
+                }
                 AudioEvent::Error(err) => {
                     state.listening = false;
                     state.recognizing = false;
