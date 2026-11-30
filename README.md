@@ -100,10 +100,10 @@
 
 ---
 
-## ダウンロード & 使い方（EXE 1 本で完結）
+## ダウンロード & 使い方（EXE 1 本・約 32 MB）
 
 1. [Releases ページ](https://github.com/hhurt21/voxdrop/releases) から最新の **`voxdrop.exe`** をダウンロードします。
-2. `voxdrop.exe` をダブルクリックして起動します（初回のみ内蔵ランタイム＆日本語モデルを `%LOCALAPPDATA%\VoxDrop\runtime\` へ自動展開します）。
+2. `voxdrop.exe` をダブルクリックして起動します。初回のみ、内蔵ランタイムと日本語辞書を `%LOCALAPPDATA%\VoxDrop\runtime\` へ展開し、音声認識モデル（Whisper Large-v3-Turbo Q8・約 830 MB）を `%LOCALAPPDATA%\VoxDrop\models\` へ自動でダウンロードします（インターネット接続が必要です）。2 回目以降と更新時はダウンロードしません。
 3. ダッシュボード右側の **マイク入力** を選び、**「ノイズ2秒測定」** を押して 2 秒間静かに待ちます。
 4. 左下の **「録音 ON」**（または `F8` キー）を押して、Discord へ向かって話しかけてください。
 
@@ -155,15 +155,18 @@ cargo test
 cargo build --release --bins
 ```
 
-スタンドアロン 1 本化 `.exe` を作成する場合：
+配布用の `.exe`（モデル非同梱・初回に自動ダウンロード）を作成する場合：
 
 ```powershell
 .\target\release\pack_standalone.exe `
   .\target\release\voxdrop.exe `
-  .\voxdrop.exe `
+  .\target\dist\voxdrop.exe `
   .\bin `
-  .\models\ggml-large-v3-turbo-q8_0.bin
+  none
 ```
+
+- 日本語辞書（IPADIC）は exe に埋め込まず、`dict\ipadic\` のファイルを圧縮して同梱します。`dict\ipadic\` が無いときは、一度だけ `cargo build --release --features embed-dict` を実行し、`target\release\build\lindera-ipadic-*\out\lindera-ipadic\` の中身を `dict\ipadic\` へ写してください。
+- 最後の引数に `.\models\ggml-large-v3-turbo-q8_0.bin` を渡すと、モデルを同梱した 1 本完結版（約 850 MB）になります。
 
 ---
 

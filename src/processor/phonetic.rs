@@ -33,11 +33,39 @@ static LINDERA_SEGMENTER: OnceLock<Option<Segmenter>> = OnceLock::new();
 fn get_segmenter() -> Option<&'static Segmenter> {
     LINDERA_SEGMENTER
         .get_or_init(|| {
-            load_dictionary("embedded://ipadic")
-                .ok()
-                .map(|dict| Segmenter::new(Mode::Normal, dict, None))
+            load_ipadic().map(|dict| Segmenter::new(Mode::Normal, dict, None))
         })
         .as_ref()
+}
+
+#[cfg(feature = "embed-dict")]
+fn load_ipadic() -> Option<lindera::dictionary::Dictionary> {
+    load_dictionary("embedded://ipadic").ok()
+}
+
+/// 辞書は exe に埋め込まず、梱包から展開した `dict/ipadic` を読む（exe を 35 MB ほど小さくするため）。
+/// 見つからなければ None（形態素解析なしの予備処理で動く）。
+#[cfg(not(feature = "embed-dict"))]
+fn load_ipadic() -> Option<lindera::dictionary::Dictionary> {
+    ipadic_search_dirs()
+        .into_iter()
+        .filter(|d| d.join("dict.words").is_file())
+        .find_map(|d| load_dictionary(&d.to_string_lossy()).ok())
+}
+
+#[cfg(not(feature = "embed-dict"))]
+fn ipadic_search_dirs() -> Vec<std::path::PathBuf> {
+    let rel = std::path::Path::new("dict").join("ipadic");
+    let mut dirs = vec![crate::runtime::runtime_cache_dir().join(&rel)];
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+    {
+        dirs.push(exe_dir.join(&rel));
+    }
+    // ソースから動かすとき（cargo run / cargo test）
+    dirs.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(&rel));
+    dirs
 }
 
 pub fn katakana_to_hiragana(raw: &str) -> String {
@@ -719,6 +747,14 @@ pub fn extract_respeak_habit_pair(cancelled: &str, redone: &str) -> Option<Dicti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipadic_dictionary_loads_from_files() {
+        assert!(
+            get_segmenter().is_some(),
+            "日本語辞書が読めない（dict/ipadic を置いたか確認）"
+        );
+    }
 
     #[test]
     fn full_hiragana_reading_matches_homophones_and_replaces_safely() {

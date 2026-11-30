@@ -17,8 +17,14 @@ rodio = { version = "0.20", default-features = false, features = ["wav"] }
 nnnoiseless = "0.5"
 flate2 = "1"
 windows-core = "0.61"
-lindera = { version = "7", default-features = false, features = ["embed-ipadic"] }
+lindera = { version = "7", default-features = false }
 encoding_rs = "0.8"
+
+[features]
+# 日本語辞書（IPADIC 46 MB）を exe に埋め込む。普段は埋め込まず、dict/ipadic を梱包の圧縮部分に入れる。
+# 辞書ファイルを作り直すときだけ `cargo build --release --features embed-dict` し、
+# target/release/build/lindera-ipadic-*/out/lindera-ipadic/ を dict/ipadic/ へ写す。
+embed-dict = ["lindera/embed-ipadic"]
 
 [dependencies.windows]
 version = "0.61"

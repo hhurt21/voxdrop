@@ -516,6 +516,8 @@ struct AppState {
     last_dm_sender_info: Option<(String, Instant)>,
     last_cancelled_raw: Option<(String, Instant)>,
     calibration_wizard_active: bool,
+    /// 軽量版の初回起動で、既定の音声認識モデルを自動ダウンロード中か
+    first_run_model_download: bool,
     stats: stats::StatsStore,
     stats_path: PathBuf,
     bench_cases: Vec<stats::BenchmarkCase>,
@@ -587,6 +589,7 @@ impl AppState {
             last_dm_sender_info: None,
             last_cancelled_raw: None,
             calibration_wizard_active: false,
+            first_run_model_download: false,
             stats,
             stats_path,
             bench_cases,
@@ -1182,6 +1185,68 @@ fn spawn_stt_worker(
         }
     });
     tx
+}
+
+/// 軽量版（モデル非同梱）の初回起動で自動ダウンロードする既定モデル。
+const FIRST_RUN_MODEL_ID: &str = "whisper-large-v3-turbo-q8";
+
+/// Whisper を使う設定なのに Whisper モデルが1つも無いか（＝軽量版の初回起動）。
+fn needs_first_run_model(cfg: &config::SttConfig, runtime_dir: Option<&std::path::Path>) -> bool {
+    let mode = cfg.engine.trim().to_ascii_lowercase();
+    let uses_whisper = matches!(
+        mode.as_str(),
+        "" | "auto" | "whisper" | "whisper-cpp" | "whisper-cli"
+    );
+    uses_whisper && stt::local::list_available_ggml_models(cfg, runtime_dir).is_empty()
+}
+
+fn spawn_model_download(
+    model_id: String,
+    custom_url: Option<String>,
+    custom_filename: Option<String>,
+    state: &AppState,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    let target_dir = stt::local::resolve_download_model_dir(
+        &state.config.stt.model_dir,
+        state.runtime_dir.as_deref(),
+    );
+    let data_dir = state.data_dir();
+    thread::spawn(move || {
+        let res = stt::downloader::download_model_into_with_data(
+            &model_id,
+            custom_url.as_deref(),
+            custom_filename.as_deref(),
+            &target_dir,
+            &data_dir,
+            |mid, pct, msg| {
+                let _ = proxy.send_event(UserEvent::ModelDownloadProgress {
+                    model_id: mid.to_string(),
+                    progress: pct,
+                    message: msg.to_string(),
+                    done: false,
+                    ok: true,
+                });
+            },
+        );
+        let ev = match res {
+            Ok(path) => UserEvent::ModelDownloadProgress {
+                model_id,
+                progress: 100,
+                message: format!("モデル保存完了: {}", path.display()),
+                done: true,
+                ok: true,
+            },
+            Err(err) => UserEvent::ModelDownloadProgress {
+                model_id,
+                progress: 0,
+                message: err,
+                done: true,
+                ok: false,
+            },
+        };
+        let _ = proxy.send_event(ev);
+    });
 }
 
 fn spawn_stt_loader(
@@ -3211,7 +3276,26 @@ fn main() -> wry::Result<()> {
                 let _ = stt_tx.send(SttWorkerMsg::ReloadEngine(engine));
                 emit_stt_models(&state, &webview);
                 emit_all(&webview, &overlay_webview, &state.status_event());
-                if let Some(err) = error {
+                if !state.stt_ready
+                    && !state.first_run_model_download
+                    && needs_first_run_model(&state.config.stt, state.runtime_dir.as_deref())
+                {
+                    state.first_run_model_download = true;
+                    emit(
+                        &webview,
+                        &BackendEvent::Toast {
+                            level: "info".into(),
+                            message: "初回のみ音声認識モデル（約 830 MB）をダウンロードしています。終わると自動で使えるようになります。".into(),
+                        },
+                    );
+                    spawn_model_download(
+                        FIRST_RUN_MODEL_ID.to_string(),
+                        None,
+                        None,
+                        &state,
+                        proxy.clone(),
+                    );
+                } else if let Some(err) = error {
                     emit(
                         &webview,
                         &BackendEvent::Toast {
@@ -3876,6 +3960,13 @@ fn main() -> wry::Result<()> {
                         ok,
                     },
                 );
+                let first_run_done_ok = done
+                    && ok
+                    && state.first_run_model_download
+                    && model_id == FIRST_RUN_MODEL_ID;
+                if done && model_id == FIRST_RUN_MODEL_ID {
+                    state.first_run_model_download = false;
+                }
                 if done {
                     emit_stt_models(&state, &webview);
                     let err_msg = message.clone();
@@ -3913,8 +4004,9 @@ fn main() -> wry::Result<()> {
                             let _ = p.send_event(UserEvent::ModelsDiscoveredDone(res));
                         });
                     }
+                    let mut preset_applied = false;
                     if ok && state.config.auto_apply_preset_on_download {
-                        let applied = apply_model_auto_preset_for_state(
+                        preset_applied = apply_model_auto_preset_for_state(
                             &mut state,
                             &model_id,
                             &audio_ctrl,
@@ -3922,11 +4014,19 @@ fn main() -> wry::Result<()> {
                             &overlay_webview,
                             &proxy,
                         );
-                        if !applied {
+                        if !preset_applied {
                             emit_catalog_inventory(&state, &webview);
                         }
                     } else {
                         emit_catalog_inventory(&state, &webview);
+                    }
+                    if first_run_done_ok && !preset_applied {
+                        // 初回ダウンロードしたモデルでエンジンを読み込み直す
+                        spawn_stt_loader(
+                            state.config.stt.clone(),
+                            state.runtime_dir.clone(),
+                            proxy.clone(),
+                        );
                     }
                 }
             }
@@ -5406,53 +5506,13 @@ fn main() -> wry::Result<()> {
                         custom_url,
                         custom_filename,
                     } => {
-                        let target_dir = stt::local::resolve_download_model_dir(
-                            &state.config.stt.model_dir,
-                            state.runtime_dir.as_deref(),
+                        spawn_model_download(
+                            model_id,
+                            custom_url,
+                            custom_filename,
+                            &state,
+                            proxy.clone(),
                         );
-                        let data_dir = state.data_dir();
-                        let p = proxy.clone();
-                        thread::spawn(move || {
-                            let res = stt::downloader::download_model_into_with_data(
-                                &model_id,
-                                custom_url.as_deref(),
-                                custom_filename.as_deref(),
-                                &target_dir,
-                                &data_dir,
-                                |mid, pct, msg| {
-                                    let _ = p.send_event(UserEvent::ModelDownloadProgress {
-                                        model_id: mid.to_string(),
-                                        progress: pct,
-                                        message: msg.to_string(),
-                                        done: false,
-                                        ok: true,
-                                    });
-                                },
-                            );
-                            match res {
-                                Ok(path) => {
-                                    let _ = p.send_event(UserEvent::ModelDownloadProgress {
-                                        model_id,
-                                        progress: 100,
-                                        message: format!(
-                                            "モデル保存完了: {}",
-                                            path.display()
-                                        ),
-                                        done: true,
-                                        ok: true,
-                                    });
-                                }
-                                Err(err) => {
-                                    let _ = p.send_event(UserEvent::ModelDownloadProgress {
-                                        model_id,
-                                        progress: 0,
-                                        message: err,
-                                        done: true,
-                                        ok: false,
-                                    });
-                                }
-                            }
-                        });
                     }
                     ClientCommand::TestHttpAsr { base_url } => {
                         let mut cfg = state.config.stt.http_asr.clone();

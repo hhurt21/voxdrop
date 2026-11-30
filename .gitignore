@@ -6,6 +6,7 @@
 
 # Downloaded AI models & runtimes (bundled into Release EXE, not committed to Git)
 /bin/
+/dict/
 /models/
 *.onnx
 *.ort
