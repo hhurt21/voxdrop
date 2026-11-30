@@ -12,6 +12,20 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// 聞き取りを止めてからマイクを実際に閉じるまでの時間。
+const MIC_IDLE_CLOSE: Duration = Duration::from_secs(45);
+
+/// Bluetooth の通話用（ハンズフリー）マイクらしい名前か。Windows は
+/// 「ヘッドセット (XXX Hands-Free AG Audio)」のような名前を付ける。
+pub fn looks_like_bluetooth_handsfree(name: &str) -> bool {
+    let l = name.to_lowercase();
+    l.contains("hands-free")
+        || l.contains("handsfree")
+        || l.contains("ハンズフリー")
+        || l.contains("ag audio")
+        || l.contains("bluetooth")
+}
+
 /// Lists available audio input device names on the default host (WASAPI on Windows).
 pub fn list_input_devices() -> Vec<String> {
     let host = cpal::default_host();
@@ -350,7 +364,31 @@ impl AudioController {
                 }
             };
 
-            while let Ok(msg) = rx.recv() {
+            // 聞き取りを止めてもマイクはすぐ閉じない。Bluetooth イヤホンはマイクを開くたびに
+            // 「音楽用 ⇔ 通話用」へ切り替わり、接続音やブツブツの原因になるため。
+            let mut idle_close_at: Option<Instant> = None;
+            let mut warned_bt_device: Option<String> = None;
+            loop {
+                let msg = match idle_close_at {
+                    Some(at) => {
+                        match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                            Ok(m) => m,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                idle_close_at = None;
+                                if !active {
+                                    drop(loopback_stream.take());
+                                    drop(active_stream.take());
+                                }
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    None => match rx.recv() {
+                        Ok(m) => m,
+                        Err(_) => break,
+                    },
+                };
                 match msg {
                     ControlMsg::SetListening(enable) => {
                         if active == enable {
@@ -358,7 +396,29 @@ impl AudioController {
                         }
                         active = enable;
                         listening_flag.store(enable, Ordering::SeqCst);
-                        if enable {
+                        if enable && active_stream.is_some() {
+                            // 閉じる前のマイクをそのまま使う（開き直さない）
+                            idle_close_at = None;
+                            if let Ok(mut v) = vad_shared.lock() {
+                                v.reset();
+                            }
+                            if let Ok(mut d) = denoiser_shared.lock() {
+                                d.reset();
+                            }
+                            if let Ok(mut s) = silero_shared.lock() {
+                                if let Some(ref mut det) = *s {
+                                    det.reset();
+                                }
+                            }
+                            if let Ok(mut rb) = aec_ref_buf.lock() {
+                                rb.clear();
+                            }
+                            if aec_enabled_flag.load(Ordering::Relaxed) && loopback_stream.is_none() {
+                                loopback_stream =
+                                    start_loopback_reference_stream(aec_ref_buf.clone());
+                            }
+                        } else if enable {
+                            idle_close_at = None;
                             if let Ok(mut v) = vad_shared.lock() {
                                 v.reset();
                             }
@@ -377,8 +437,17 @@ impl AudioController {
                                 }
                             }
                             match open_with_fallback(device_name.as_deref(), &fallbacks) {
-                                Ok((s, _actual)) => {
+                                Ok((s, actual)) => {
                                     drop(active_stream.replace(s));
+                                    if looks_like_bluetooth_handsfree(&actual)
+                                        && warned_bt_device.as_deref() != Some(actual.as_str())
+                                    {
+                                        warned_bt_device = Some(actual.clone());
+                                        callback(AudioEvent::Notice(format!(
+                                            "Bluetooth イヤホンのマイク（{}）を使っています。マイクを開いている間はイヤホンが通話用の接続になり、音質が落ちたり接続音が鳴ったりします。PC やカメラのマイクを選ぶと防げます。",
+                                            actual
+                                        )));
+                                    }
                                     if aec_enabled_flag.load(Ordering::Relaxed)
                                         && loopback_stream.is_none()
                                     {
@@ -404,11 +473,12 @@ impl AudioController {
                                     det.reset();
                                 }
                             }
-                            drop(loopback_stream.take());
                             if let Ok(mut rb) = aec_ref_buf.lock() {
                                 rb.clear();
                             }
-                            drop(active_stream.take());
+                            if active_stream.is_some() {
+                                idle_close_at = Some(Instant::now() + MIC_IDLE_CLOSE);
+                            }
                             let rn_enabled = denoiser_shared
                                 .lock()
                                 .map(|d| d.is_rnnoise_enabled())
@@ -428,6 +498,12 @@ impl AudioController {
                             continue;
                         }
                         device_name = new_dev;
+                        if !active {
+                            // 閉じ待ちの古いマイクは捨てる（次に聞くとき新しいマイクで開く）
+                            idle_close_at = None;
+                            drop(loopback_stream.take());
+                            drop(active_stream.take());
+                        }
                         if active {
                             drop(active_stream.take());
                             if let Ok(mut v) = vad_shared.lock() {
@@ -454,6 +530,12 @@ impl AudioController {
                         preview_interval_ms.store(ms, Ordering::Relaxed);
                     }
                     ControlMsg::RecoverOnError => {
+                        if !active {
+                            // 閉じ待ちのマイクが落ちただけなら開き直さない
+                            idle_close_at = None;
+                            drop(loopback_stream.take());
+                            drop(active_stream.take());
+                        }
                         if active {
                             drop(active_stream.take());
                             thread::sleep(Duration::from_millis(120));
@@ -819,8 +901,10 @@ where
         let callback = callback.clone();
         let ctrl_tx = ctrl_tx.clone();
         move |err: cpal::StreamError| {
-            callback(AudioEvent::Error(format!(
-                "音声ストリームエラー（自動切替を試行中）: {}",
+            // ここで Error を出すと本体は「聞き取り停止」にするが、実際は開き直して聞き続けるので食い違う。
+            // 開き直しに失敗したときだけ RecoverOnError 側が Error を出す。
+            callback(AudioEvent::Notice(format!(
+                "マイクが一瞬途切れたので開き直します: {}",
                 err
             )));
             let _ = ctrl_tx.send(ControlMsg::RecoverOnError);
@@ -917,5 +1001,20 @@ mod tests {
         assert_eq!(out.len(), 1600);
         assert!((out[0] - 0.5).abs() < 1e-6);
         assert!((out[1599] - 0.5).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod bt_name_tests {
+    use super::looks_like_bluetooth_handsfree;
+
+    #[test]
+    fn detects_bluetooth_handsfree_mic_names() {
+        assert!(looks_like_bluetooth_handsfree(
+            "ヘッドセット (WH-1000XM4 Hands-Free AG Audio)"
+        ));
+        assert!(looks_like_bluetooth_handsfree("Headset (AirPods Pro Hands-Free)"));
+        assert!(!looks_like_bluetooth_handsfree("マイク (Realtek(R) Audio)"));
+        assert!(!looks_like_bluetooth_handsfree("Microphone (USB Audio Device)"));
     }
 }

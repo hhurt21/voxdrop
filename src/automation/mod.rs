@@ -491,21 +491,21 @@ pub fn send_to_discord_target(
     } else {
         let mut last_res = Ok(());
         for (idx, chunk) in chunks.iter().enumerate() {
-            if press_enter {
-                last_res = input::paste_with_clipboard_restore(
-                    chunk,
-                    false,
-                    guard.clipboard_restore_delay_ms.max(100),
-                );
-                if last_res.is_ok() {
-                    last_res = send_enter_with_verify_and_retry(&guard.allowed_processes);
-                }
+            let restore_ms = if press_enter {
+                guard.clipboard_restore_delay_ms.max(100)
             } else {
-                last_res = input::paste_with_clipboard_restore(
-                    chunk,
-                    false,
-                    guard.clipboard_restore_delay_ms,
-                );
+                guard.clipboard_restore_delay_ms
+            };
+            last_res = paste_verified(chunk, restore_ms, &guard.allowed_processes);
+            if let Err(ref e) = last_res {
+                if e.contains("text_not_inserted") {
+                    // 貼り付けが空振りしたまま元のクリップボードに戻すと、文字がどこにも残らない
+                    let rest: String = chunks[idx..].concat();
+                    let _ = input::copy_text_to_clipboard_only(&rest);
+                }
+            }
+            if press_enter && last_res.is_ok() {
+                last_res = send_enter_with_verify_and_retry(&guard.allowed_processes);
             }
             if last_res.is_err() {
                 break;
@@ -537,6 +537,41 @@ pub fn send_to_discord_target(
     } else {
         Ok(base_msg)
     }
+}
+
+/// 貼り付けが Discord の入力欄に届いたか。入力欄が読めない（Discord 以外へ貼った等）ときは
+/// 確かめようがないので届いた扱いにする。
+fn composer_received_paste(allowed_processes: &[String]) -> bool {
+    for _ in 0..6 {
+        match uia::read_main_composer_text_no_mouse(allowed_processes) {
+            Some(t) if !t.trim().is_empty() => return true,
+            None => return true,
+            Some(_) => thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    false
+}
+
+/// 貼り付けて、入力欄が空のままなら Discord を前に出し直して1回だけ貼り直す。
+fn paste_verified(chunk: &str, restore_ms: u64, allowed_processes: &[String]) -> Result<(), String> {
+    input::paste_with_clipboard_restore(chunk, false, restore_ms)?;
+    if composer_received_paste(allowed_processes) {
+        return Ok(());
+    }
+    let _ = window::ensure_allowed_foreground(allowed_processes, 400);
+    let _ = uia::focus_discord_chat_input(allowed_processes, 250);
+    thread::sleep(Duration::from_millis(40));
+    // 反映が遅れていただけなら貼り直すと二重になる
+    if let Some(t) = uia::read_main_composer_text_no_mouse(allowed_processes) {
+        if !t.trim().is_empty() {
+            return Ok(());
+        }
+    }
+    input::paste_with_clipboard_restore(chunk, false, restore_ms)?;
+    if composer_received_paste(allowed_processes) {
+        return Ok(());
+    }
+    Err("送信失敗 [text_not_inserted]: 入力欄に文字が入りませんでした（文字はクリップボードに残してあります。Discord で Ctrl+V で戻せます）".into())
 }
 
 /// Waits for Slate.js/Chromium composer to reflect pasted text, sends Enter, and retries via UIA +
@@ -574,7 +609,8 @@ fn send_enter_with_verify_and_retry(allowed_processes: &[String]) -> Result<(), 
             Some(_) => continue,
         }
     }
-    Ok(())
+    // 文字は入力欄に残っている（消えてはいない）が、送れていないことは知らせる
+    Err("送信失敗 [enter_not_sent]: Enter を3回送っても入力欄に文字が残っています。Discord で Enter を押してください".into())
 }
 
 /// Sends a keyboard or mouse-wheel command action (auto-focusing Discord if configured).
