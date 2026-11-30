@@ -21,8 +21,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut files: Vec<(String, PathBuf)> = Vec::new();
 
+    // 軽量版: モデルは同梱せず、アプリが初回起動時にダウンロードする（第4引数に "none"）
+    let lite = args[4].eq_ignore_ascii_case("none");
+    if lite {
+        for dll in [
+            "whisper.dll",
+            "ggml-whisper.dll",
+            "ggml-base-whisper.dll",
+            "ggml-cpu-whisper.dll",
+            "ggml-vulkan-whisper.dll",
+        ] {
+            let p = bin_dir.join(dll);
+            if p.is_file() {
+                files.push((format!("bin/{}", dll), p));
+            } else {
+                return Err(format!("Missing required Vulkan Whisper DLL: {}", p.display()).into());
+            }
+        }
+    }
+
     // Mode A: Whisper.cpp Vulkan GPU + Kotoba-Whisper v2.0 GGML model (single .bin file!)
-    if model_dir.is_file() && model_dir.extension().and_then(|s| s.to_str()) == Some("bin") {
+    if lite {
+        // DLL は上で追加済み
+    } else if model_dir.is_file() && model_dir.extension().and_then(|s| s.to_str()) == Some("bin") {
         for dll in [
             "whisper.dll",
             "ggml-whisper.dll",
@@ -146,6 +167,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
         }
+    }
+
+    // 日本語辞書（IPADIC）。exe に埋め込まず圧縮部分に入れる（46 MB → 約 10 MB）
+    let dict_dir = bin_dir
+        .parent()
+        .map(|p| p.join("dict").join("ipadic"))
+        .unwrap_or_else(|| PathBuf::from("dict").join("ipadic"));
+    if dict_dir.join("dict.words").is_file() {
+        for entry in fs::read_dir(&dict_dir)?.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                files.push((format!("dict/ipadic/{}", name), p));
+            }
+        }
+    } else {
+        eprintln!(
+            "Warning: 日本語辞書が {} にありません（形態素解析なしで動きます）",
+            dict_dir.display()
+        );
     }
 
     // Bundle MSVC/OpenMP runtime DLLs required by whisper.dll / ggml-*.dll / onnxruntime.dll
