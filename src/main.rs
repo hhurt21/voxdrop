@@ -6,6 +6,9 @@
 // - Discord 宛先指定（チャンネルID/DM/ユーザーID/Webhook）＆ 合言葉・フレンド名呼び出し複数候補確認フロー
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod jsonm;
+mod ssort;
 mod audio;
 mod automation;
 mod autostart;

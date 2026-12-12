@@ -259,7 +259,8 @@ pub fn detect_hardware_profile(runtime_dir: Option<&Path>) -> HardwareProfile {
 
     let vulkan_dll = runtime_dir
         .map(|d| d.join("bin").join("ggml-vulkan-whisper.dll").is_file() || d.join("ggml-vulkan-whisper.dll").is_file())
-        .unwrap_or_else(|| Path::new("bin/ggml-vulkan-whisper.dll").is_file());
+        .unwrap_or_else(|| Path::new("bin/ggml-vulkan-whisper.dll").is_file())
+        || crate::runtime::shared_whisper_bin_dir().join("ggml-vulkan-whisper.dll").is_file();
     let directml_dll = runtime_dir
         .map(|d| d.join("bin").join("sherpa-onnx-c-api.dll").is_file() || d.join("sherpa-onnx-c-api.dll").is_file())
         .unwrap_or_else(|| Path::new("bin/sherpa-onnx-c-api.dll").is_file());

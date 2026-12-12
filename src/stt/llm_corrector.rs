@@ -139,7 +139,7 @@ pub fn correct_transcript_with_llm(
         format!("{}{}", parsed.base_path.trim_end_matches('/'), ep)
     };
 
-    let payload = serde_json::json!({
+    let payload = json!({
         "model": if cfg.model.trim().is_empty() { "qwen3-1.7b" } else { cfg.model.trim() },
         "messages": [
             { "role": "system", "content": build_system_prompt(req.style) },

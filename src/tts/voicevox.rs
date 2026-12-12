@@ -101,19 +101,19 @@ pub fn apply_voicevox_params(query: &mut serde_json::Value, cfg: &VoicevoxConfig
     if let Some(obj) = query.as_object_mut() {
         obj.insert(
             "speedScale".into(),
-            serde_json::json!(cfg.speed_scale.clamp(0.5, 2.0)),
+            json!(cfg.speed_scale.clamp(0.5, 2.0)),
         );
         obj.insert(
             "pitchScale".into(),
-            serde_json::json!(cfg.pitch_scale.clamp(-0.15, 0.15)),
+            json!(cfg.pitch_scale.clamp(-0.15, 0.15)),
         );
         obj.insert(
             "intonationScale".into(),
-            serde_json::json!(cfg.intonation_scale.clamp(0.0, 2.0)),
+            json!(cfg.intonation_scale.clamp(0.0, 2.0)),
         );
         obj.insert(
             "volumeScale".into(),
-            serde_json::json!(cfg.volume_scale.clamp(0.0, 2.0)),
+            json!(cfg.volume_scale.clamp(0.0, 2.0)),
         );
     }
 }
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn overrides_audio_query_scales_without_dropping_unknown_fields() {
-        let mut q = serde_json::json!({
+        let mut q = json!({
             "accent_phrases": [{"moras": []}],
             "speedScale": 1.0,
             "pitchScale": 0.0,

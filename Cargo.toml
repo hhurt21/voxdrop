@@ -49,3 +49,10 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# 開発用・テストのビルドを軽くする（2026-12-13）。落ちたときにファイル名と行がわかれば足りるので行番号だけ、
+# ライブラリにはデバッグ用の情報を付けない（作業フォルダも大きくならない）
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
