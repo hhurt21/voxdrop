@@ -3,6 +3,8 @@
 //! falling back to the GUI `VOICEVOX.exe` only when no engine is found. Stops the engine on exit
 //! only if VoxDrop started it.
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use crate::tts::voicevox::VoicevoxClient;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -35,7 +37,7 @@ pub fn detect_voicevox_path() -> Option<(PathBuf, bool)> {
                 .map(|p| p.join("run.exe"))
                 .filter(|p| p.is_file())
                 .collect();
-            found.sort();
+            found.ssort();
             found.reverse(); // newest-looking first
             headless.extend(found);
         }

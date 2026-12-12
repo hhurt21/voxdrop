@@ -1,6 +1,8 @@
 //! Local Recognition Telemetry (#27), Benchmark Regression Suite (#17),
 //! Auto Parameter Tuner (#38), Settings Backup/Restore (#19), and Startup Update Check (#33).
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use crate::config::AppConfig;
 use crate::processor::phonetic::phonetic_similarity;
 use crate::stt::{SttEngine, TranscribeContext};
@@ -16,7 +18,7 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
 };
 
-pub const CURRENT_APP_TAG: &str = "v1.8.2";
+pub const CURRENT_APP_TAG: &str = "v1.9.0";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -122,7 +124,7 @@ impl StatsStore {
             .iter()
             .map(|(k, &v)| (k.clone(), v))
             .collect();
-        top.sort_by(|a, b| b.1.cmp(&a.1));
+        top.ssort_by(|a, b| b.1.cmp(&a.1));
         top.truncate(10);
 
         StatsSummaryDto {

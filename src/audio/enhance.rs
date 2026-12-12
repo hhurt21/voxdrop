@@ -5,6 +5,8 @@
 //! 4. Adaptive silence padding (default 200ms head / 300ms tail) (#36)
 //! 5. Pitch-preserving WSOLA time-stretch for fast speakers (0.85x..0.92x) (#1)
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use crate::audio::vad::TARGET_SAMPLE_RATE;
 
 #[derive(Debug, Clone)]
@@ -313,7 +315,7 @@ pub fn enhance_utterance_16k_with_options(samples: &[f32], opts: &EnhanceOptions
                 (sq / c.len().max(1) as f32).sqrt()
             })
             .collect();
-        frame_rms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        frame_rms.ssort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let p85 = frame_rms
             .get((frame_rms.len() * 85) / 100)
             .copied()

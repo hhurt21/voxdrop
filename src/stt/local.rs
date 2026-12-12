@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use crate::audio::vad::TARGET_SAMPLE_RATE;
 use crate::config::SttConfig;
 use crate::stt::http_asr::LocalHttpAsrEngine;
@@ -161,7 +163,7 @@ pub fn resolve_model_search_dirs(configured: &str, runtime_dir: Option<&Path>) -
     raw_candidates.push(crate::runtime::runtime_cache_dir().join("models"));
     // ほかのアプリ（SERAPHIM PULSE など）と共有するモデルの置き場。同じモデルを二重に取らない
     let shared = shared_models_dir();
-    for sub in ["", "llm", "vad", "asr", "denoise"] {
+    for sub in ["", "llm", "vad", "asr", "denoise", "whisper"] {
         raw_candidates.push(if sub.is_empty() { shared.clone() } else { shared.join(sub) });
     }
 
@@ -199,7 +201,7 @@ pub fn resolve_download_model_dir(configured: &str, runtime_dir: Option<&Path>) 
         return raw;
     }
     if runtime_dir.is_some() {
-        return user_models_dir();
+        return shared_models_dir();
     }
     if !trimmed.is_empty() && raw.exists() {
         return raw;
@@ -210,7 +212,7 @@ pub fn resolve_download_model_dir(configured: &str, runtime_dir: Option<&Path>) 
             return candidate;
         }
     }
-    user_models_dir()
+    shared_models_dir()
 }
 
 pub fn list_available_llm_gguf_models(cfg: &SttConfig, runtime_dir: Option<&Path>) -> Vec<String> {
@@ -231,7 +233,7 @@ pub fn list_available_llm_gguf_models(cfg: &SttConfig, runtime_dir: Option<&Path
             }
         }
     }
-    out.sort();
+    out.ssort();
     out
 }
 
@@ -282,6 +284,7 @@ pub fn discover_llama_server_exe(cfg: &SttConfig, runtime_dir: Option<&Path>) ->
     }
     for d in &dirs {
         for rel in [
+            "llama-server/b12811-vulkan/llama-server.exe",
             "llama-server/llama-server.exe",
             "llama-server.exe",
             "llama-b12811-bin-win-vulkan-x64/llama-server.exe",
@@ -390,7 +393,7 @@ pub fn list_available_ggml_models(cfg: &SttConfig, runtime_dir: Option<&Path>) -
             }
         }
     }
-    candidates.sort_by(|a, b| score_ggml_model(b).cmp(&score_ggml_model(a)));
+    candidates.ssort_by(|a, b| score_ggml_model(b).cmp(&score_ggml_model(a)));
     candidates
         .into_iter()
         .filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
@@ -493,7 +496,7 @@ impl WhisperResidentEngine {
                 if searched.is_empty() { cfg.model_dir.as_str() } else { &searched }
             ));
         }
-        candidates.sort_by(|a, b| score_ggml_model(b).cmp(&score_ggml_model(a)));
+        candidates.ssort_by(|a, b| score_ggml_model(b).cmp(&score_ggml_model(a)));
 
         let requested = cfg.model_file.trim();
         let model_path = if !requested.is_empty() {
@@ -1204,6 +1207,8 @@ fn find_file_in_search_dirs(
     }
     let shared_bin = crate::runtime::runtime_cache_dir().join("bin");
     search_dirs.push(shared_bin);
+    // 共有の置き場の whisper.cpp（SERAPHIM PULSE と同じファイル）
+    search_dirs.push(crate::runtime::shared_whisper_bin_dir());
     for dir in &search_dirs {
         for name in candidates {
             let p = dir.join(name);
@@ -1237,7 +1242,7 @@ fn discover_sherpa_qwen3_model(dir: &Path) -> Option<SherpaModelKind> {
             }
         }
     }
-    subdirs.sort();
+    subdirs.ssort();
     let mut search_roots = vec![dir.to_path_buf()];
     search_roots.extend(subdirs);
 
@@ -1295,7 +1300,7 @@ fn discover_sherpa_model(dir: &Path) -> Option<SherpaModelKind> {
         }
     }
     // Sort ascending so 2024-07-17 comes before 2025-09-09
-    subdirs.sort();
+    subdirs.ssort();
     let mut search_roots = vec![dir.to_path_buf()];
     search_roots.extend(subdirs);
 
@@ -1678,7 +1683,7 @@ Elapsed seconds: 0.12
         assert!(listed.contains(&"ggml-large-v3-turbo-q8_0.bin".to_string()));
 
         let dl = resolve_download_model_dir("models", Some(&rt_dir));
-        assert_eq!(dl, user_models_dir());
+        assert_eq!(dl, shared_models_dir());
 
         let _ = fs::remove_dir_all(&base);
     }

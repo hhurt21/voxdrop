@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use crate::automation::discord;
 use crate::config::{DiscordTargetsConfig, VoiceCommandsConfig};
 
@@ -230,7 +232,7 @@ pub fn parse_target_switch(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .collect();
-    resets.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    resets.ssort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
     for phrase in resets {
         if stripped.eq_ignore_ascii_case(phrase) {
             return Some(TargetSwitchResult {
@@ -254,7 +256,7 @@ pub fn parse_target_switch(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .collect();
-    prefixes.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    prefixes.ssort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
 
     let mut suffixes: Vec<&str> = cfg
         .switch_suffixes
@@ -262,7 +264,7 @@ pub fn parse_target_switch(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .collect();
-    suffixes.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    suffixes.ssort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
 
     // Collect registered (target_id, passphrase/name) pairs sorted longest first
     let mut passphrases: Vec<(&str, &str)> = Vec::new();
@@ -274,7 +276,7 @@ pub fn parse_target_switch(
             }
         }
     }
-    passphrases.sort_by(|a, b| b.1.chars().count().cmp(&a.1.chars().count()));
+    passphrases.ssort_by(|a, b| b.1.chars().count().cmp(&a.1.chars().count()));
 
     // 2. Prefix form: "<prefix>[、,\s]*<passphrase_or_friend_name>[<suffix>][、,\s]*<remaining>"
     for prefix in &prefixes {
@@ -536,7 +538,7 @@ pub fn parse_voice_command_ex(
         }
     }
 
-    candidates.sort_by(|a, b| b.1.chars().count().cmp(&a.1.chars().count()));
+    candidates.ssort_by(|a, b| b.1.chars().count().cmp(&a.1.chars().count()));
 
     for (cmd, phrase) in &candidates {
         if let Some(prefix) = strip_suffix_kana_ci(without_trailing_punct, phrase) {

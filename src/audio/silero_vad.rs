@@ -227,6 +227,8 @@ fn find_silero_model_path(explicit_path: &str, runtime_dir: Option<&Path>) -> Op
         candidates.push(rt.join("models").join("silero_vad.onnx"));
     }
     candidates.push(crate::stt::local::user_models_dir().join("silero_vad.onnx"));
+    // 共有の置き場（SERAPHIM PULSE と同じファイル）
+    candidates.push(crate::stt::local::shared_models_dir().join("vad").join("silero_vad.onnx"));
     candidates.push(
         crate::runtime::runtime_cache_dir()
             .join("models")

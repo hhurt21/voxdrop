@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use crate::automation::input::{self, KeyAction};
 use crate::automation::window;
 use crate::config::{DiscordTarget, DiscordTargetKind, GuardConfig};
@@ -91,7 +93,7 @@ pub fn find_matching_targets(query: &str, targets: &[DiscordTarget]) -> (Vec<Dis
         return (exact, single_exact);
     }
 
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.ssort_by(|a, b| b.0.cmp(&a.0));
     let candidates: Vec<DiscordTarget> = scored.into_iter().map(|(_, t)| t).collect();
     (candidates, false)
 }
@@ -422,7 +424,7 @@ pub fn send_via_webhook(webhook_url: &str, content: &str) -> Result<(), String> 
         return Ok(());
     }
     let (host, path) = parse_webhook_url(webhook_url)?;
-    let body = serde_json::json!({ "content": content }).to_string();
+    let body = json!({ "content": content }).to_string();
     let (status, _) = winhttp_request("POST", &host, &path, None, Some(&body))?;
     if (200..300).contains(&status) {
         Ok(())
@@ -440,7 +442,7 @@ pub fn send_via_bot_api(bot_token: &str, channel_id: &str, content: &str) -> Res
     }
     let auth = format!("Bot {}", token);
     let path = format!("/api/v10/channels/{}/messages", cid);
-    let body = serde_json::json!({ "content": content }).to_string();
+    let body = json!({ "content": content }).to_string();
     let (status, _) = winhttp_request("POST", "discord.com", &path, Some(&auth), Some(&body))?;
     if (200..300).contains(&status) {
         Ok(())

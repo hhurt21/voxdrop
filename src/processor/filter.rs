@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use crate::config::{EmojiAlias, SnippetMacro, TextFilterConfig};
 use regex::Regex;
 
@@ -105,7 +107,7 @@ pub fn apply_fillers_and_dictionary(raw: &str, cfg: &TextFilterConfig) -> String
             .filter(|s| !s.is_empty())
             .collect();
         // Longest first so "えーと" matches before "えー"
-        fillers.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+        fillers.ssort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
 
         let pattern = fillers
             .iter()
@@ -127,7 +129,7 @@ pub fn apply_fillers_and_dictionary(raw: &str, cfg: &TextFilterConfig) -> String
             .iter()
             .filter(|e| !e.from.trim().is_empty())
             .collect();
-        entries.sort_by(|a, b| b.from.chars().count().cmp(&a.from.chars().count()));
+        entries.ssort_by(|a, b| b.from.chars().count().cmp(&a.from.chars().count()));
         for entry in entries {
             text = text.replace(entry.from.trim(), &entry.to);
         }

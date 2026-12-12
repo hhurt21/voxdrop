@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use crate::config::VadConfig;
 use std::collections::VecDeque;
 
@@ -160,7 +162,7 @@ impl VadSegmenter {
                 self.calibrating = false;
                 if !self.calib_rms_values.is_empty() {
                     self.calib_rms_values
-                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        .ssort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                     let idx = (self.calib_rms_values.len() * 85) / 100;
                     let measured = self.calib_rms_values[idx.min(self.calib_rms_values.len() - 1)];
                     self.noise_floor = measured.clamp(0.001, 0.08);
