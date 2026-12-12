@@ -108,6 +108,14 @@ pub fn user_models_dir() -> PathBuf {
     std::env::temp_dir().join("VoxDrop").join("models")
 }
 
+/// アプリをまたいで共有するモデルの置き場（%LOCALAPPDATA%\SharedAIModels）。探すだけで、VoxDrop の取ってくる先は変えない
+pub fn shared_models_dir() -> PathBuf {
+    match std::env::var("LOCALAPPDATA") {
+        Ok(local) if !local.trim().is_empty() => PathBuf::from(local.trim()).join("SharedAIModels"),
+        _ => std::env::temp_dir().join("SharedAIModels"),
+    }
+}
+
 /// Checks whether a sherpa-onnx Qwen3-ASR model directory is installed under any model search dir.
 pub fn has_qwen3_asr_model(cfg: &SttConfig, runtime_dir: Option<&Path>) -> bool {
     resolve_model_search_dirs(&cfg.model_dir, runtime_dir)
@@ -151,6 +159,11 @@ pub fn resolve_model_search_dirs(configured: &str, runtime_dir: Option<&Path>) -
         raw_candidates.push(rt.join("models"));
     }
     raw_candidates.push(crate::runtime::runtime_cache_dir().join("models"));
+    // ほかのアプリ（SERAPHIM PULSE など）と共有するモデルの置き場。同じモデルを二重に取らない
+    let shared = shared_models_dir();
+    for sub in ["", "llm", "vad", "asr", "denoise"] {
+        raw_candidates.push(if sub.is_empty() { shared.clone() } else { shared.join(sub) });
+    }
 
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
