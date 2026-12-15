@@ -175,6 +175,18 @@ enum UserEvent {
     Notification(NotificationEvent),
     VoicevoxHealthDone(Result<String, String>),
     VoicevoxSpeakersDone(Result<Vec<VoicevoxSpeaker>, String>),
+    MecariInstallProgress {
+        progress: u8,
+        message: String,
+        done: bool,
+        ok: bool,
+    },
+    MecariPreviewDone {
+        ok: bool,
+        text: String,
+        kana: String,
+        message: String,
+    },
 }
 
 enum SttWorkerMsg {
@@ -522,6 +534,8 @@ struct AppState {
     calibration_wizard_active: bool,
     /// 軽量版の初回起動で、既定の音声認識モデルを自動ダウンロード中か
     first_run_model_download: bool,
+    /// Mecari（読み・アクセント予測）のファイルをダウンロード中か（v1.10.0）
+    mecari_installing: bool,
     stats: stats::StatsStore,
     stats_path: PathBuf,
     bench_cases: Vec<stats::BenchmarkCase>,
@@ -594,6 +608,7 @@ impl AppState {
             last_cancelled_raw: None,
             calibration_wizard_active: false,
             first_run_model_download: false,
+            mecari_installing: false,
             stats,
             stats_path,
             bench_cases,
@@ -824,6 +839,20 @@ fn emit(webview: &WebView, event: &BackendEvent) {
     if let Err(err) = webview.evaluate_script(&script) {
         eprintln!("[ipc->js error] {}", err);
     }
+}
+
+fn emit_mecari_status(state: &AppState, tts_ctrl: &TtsQueueController, webview: &WebView) {
+    let st = tts_ctrl.mecari_status();
+    emit(
+        webview,
+        &BackendEvent::MecariStatus {
+            installed: st.installed,
+            loaded: st.loaded,
+            installing: state.mecari_installing,
+            memory_mb: st.memory_bytes as f32 / (1024.0 * 1024.0),
+            dir: st.dir,
+        },
+    );
 }
 
 fn emit_all(main_wv: &WebView, overlay_wv: &WebView, event: &BackendEvent) {
@@ -4542,6 +4571,52 @@ fn main() -> wry::Result<()> {
                     emit(&webview, &BackendEvent::ToastDebugLog { text: line });
                 }
             },
+            Event::UserEvent(UserEvent::MecariInstallProgress {
+                progress,
+                message,
+                done,
+                ok,
+            }) => {
+                emit(
+                    &webview,
+                    &BackendEvent::MecariInstallProgress {
+                        progress,
+                        message: message.clone(),
+                        done,
+                        ok,
+                    },
+                );
+                if done {
+                    state.mecari_installing = false;
+                    // 入れ直したファイルを次の読み上げで読み込み直す
+                    tts_ctrl.unload_mecari();
+                    emit(
+                        &webview,
+                        &BackendEvent::Toast {
+                            level: if ok { "ok" } else { "error" }.into(),
+                            message,
+                        },
+                    );
+                    emit_mecari_status(&state, &tts_ctrl, &webview);
+                }
+            }
+            Event::UserEvent(UserEvent::MecariPreviewDone {
+                ok,
+                text,
+                kana,
+                message,
+            }) => {
+                emit(
+                    &webview,
+                    &BackendEvent::MecariPreview {
+                        ok,
+                        text,
+                        kana,
+                        message,
+                    },
+                );
+                emit_mecari_status(&state, &tts_ctrl, &webview);
+            }
             Event::UserEvent(UserEvent::VoicevoxHealthDone(res)) => match res {
                 Ok(ver) => {
                     emit(
@@ -6851,6 +6926,74 @@ fn main() -> wry::Result<()> {
                             .filter(|s| !s.is_empty())
                             .unwrap_or_else(|| "テスト読み上げです".to_string());
                         tts_ctrl.enqueue(msg, true);
+                    }
+                    ClientCommand::MecariGetStatus => {
+                        emit_mecari_status(&state, &tts_ctrl, &webview);
+                    }
+                    ClientCommand::MecariInstall => {
+                        if !state.mecari_installing {
+                            state.mecari_installing = true;
+                            let dir = PathBuf::from(tts_ctrl.mecari_status().dir);
+                            let p = proxy.clone();
+                            thread::spawn(move || {
+                                let res = tts::mecari_install::install_mecari(&dir, |_id, pct, msg| {
+                                    let _ = p.send_event(UserEvent::MecariInstallProgress {
+                                        progress: pct,
+                                        message: msg.to_string(),
+                                        done: false,
+                                        ok: true,
+                                    });
+                                });
+                                let ev = match res {
+                                    Ok(()) => UserEvent::MecariInstallProgress {
+                                        progress: 100,
+                                        message: "Mecari の準備ができました".into(),
+                                        done: true,
+                                        ok: true,
+                                    },
+                                    Err(err) => UserEvent::MecariInstallProgress {
+                                        progress: 0,
+                                        message: format!("Mecari の導入に失敗しました: {}", err),
+                                        done: true,
+                                        ok: false,
+                                    },
+                                };
+                                let _ = p.send_event(ev);
+                            });
+                        }
+                        emit_mecari_status(&state, &tts_ctrl, &webview);
+                    }
+                    ClientCommand::MecariPreview { text } => {
+                        let raw = text.trim().to_string();
+                        let text = if state.config.discord_tts.slang_normalize {
+                            notification::discord_filter::normalize_discord_slang(&raw)
+                        } else {
+                            raw
+                        };
+                        let handle = tts_ctrl.mecari_handle();
+                        let p = proxy.clone();
+                        thread::spawn(move || {
+                            let res = match handle.lock() {
+                                Ok(mut m) if m.is_installed() => m.predict_aquestalk(&text),
+                                Ok(_) => Err("Mecari のファイルがまだ入っていません".into()),
+                                Err(_) => Err("Mecari の状態を読めませんでした".into()),
+                            };
+                            let ev = match res {
+                                Ok(kana) => UserEvent::MecariPreviewDone {
+                                    ok: true,
+                                    text,
+                                    kana,
+                                    message: String::new(),
+                                },
+                                Err(err) => UserEvent::MecariPreviewDone {
+                                    ok: false,
+                                    text,
+                                    kana: String::new(),
+                                    message: err,
+                                },
+                            };
+                            let _ = p.send_event(ev);
+                        });
                     }
                     ClientCommand::TtsStop => {
                         tts_ctrl.stop_and_clear();

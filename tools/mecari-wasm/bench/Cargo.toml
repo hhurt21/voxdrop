@@ -1,0 +1,30 @@
+# CI smoke test + timing for mecari_standalone.wasm on wasmi (Gate 0.3).
+# Compiles VoxDrop's own src/tts/mecari.rs and src/tts/aquestalk.rs, so the
+# code that ships is the code that is measured.
+[package]
+name = "mecari-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "mecari-bench"
+path = "src/main.rs"
+
+[dependencies]
+wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
+lzma-rs = "0.3"
+
+# Same as VoxDrop's release profile, so the timing matches the shipped .exe.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# For comparison: what the interpreter costs if wasmi alone were built with -O3.
+[profile.o3]
+inherits = "release"
+opt-level = 3
+
+[workspace]
