@@ -154,6 +154,45 @@
     return (arr || []).join(", ");
   }
 
+  // 読み上げ時間帯: "09:00-12:00, 20:00-02:00" <-> [{start, end}]
+  function normHhmm(t) {
+    const m = /^\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*$/.exec(t || "");
+    if (!m) return null;
+    const h = parseInt(m[1], 10);
+    const mi = parseInt(m[2], 10);
+    if (mi >= 60 || h * 60 + mi > 1440) return null;
+    return String(h).padStart(2, "0") + ":" + m[2];
+  }
+
+  function parseScheduleRanges(text) {
+    const ranges = [];
+    const bad = [];
+    splitCsv(text).forEach((part) => {
+      const pieces = part.split(/[-~〜～]/);
+      const start = pieces.length === 2 ? normHhmm(pieces[0]) : null;
+      const end = pieces.length === 2 ? normHhmm(pieces[1]) : null;
+      if (start && end) ranges.push({ start, end });
+      else bad.push(part);
+    });
+    return { ranges, bad };
+  }
+
+  function formatScheduleRanges(ranges) {
+    return (ranges || []).map((r) => (r.start || "") + "-" + (r.end || "")).join(", ");
+  }
+
+  function updateScheduleHint() {
+    const { ranges, bad } = parseScheduleRanges($("ttsScheduleRanges").value);
+    const el = $("ttsScheduleHint");
+    if (bad.length) {
+      el.textContent = "読めない時間帯があります（無視されます）: " + bad.join(", ") + "。例: 09:00-12:00";
+    } else if ($("chkTtsSchedule").checked && ranges.length === 0) {
+      el.textContent = "時間帯が空のため、時間の制限なしで読み上げます。";
+    } else {
+      el.textContent = "開始の時刻は含み、終了の時刻は含みません。開始と終了が同じなら一日中です。";
+    }
+  }
+
   function genId(prefix) {
     return prefix + "_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
   }
@@ -920,6 +959,12 @@
     $("ttsEchoTailMs").value = tts.echo_guard_tail_ms != null ? tts.echo_guard_tail_ms : 400;
     $("ttsAllowSenders").value = joinCsv(tts.allow_senders);
     $("ttsBlockSenders").value = joinCsv(tts.block_senders);
+    const sched = tts.read_schedule || {};
+    $("chkTtsSchedule").checked = !!sched.enabled;
+    $("ttsScheduleRanges").value = Array.isArray(sched.ranges)
+      ? formatScheduleRanges(sched.ranges)
+      : "09:00-23:00";
+    updateScheduleHint();
 
     $("ttsBaseUrl").value = vv.base_url || "http://127.0.0.1:50021";
     $("ttsExePath").value = vv.exe_path || "";
@@ -1124,6 +1169,10 @@
         echo_guard_tail_ms: Math.max(0, parseInt($("ttsEchoTailMs").value, 10) || 0),
         allow_senders: splitCsv($("ttsAllowSenders").value),
         block_senders: splitCsv($("ttsBlockSenders").value),
+        read_schedule: {
+          enabled: $("chkTtsSchedule").checked,
+          ranges: parseScheduleRanges($("ttsScheduleRanges").value).ranges,
+        },
         debug_log_toasts: $("chkTtsDebugLog").checked,
         voicevox: {
           base_url: $("ttsBaseUrl").value.trim() || "http://127.0.0.1:50021",
@@ -1824,6 +1873,12 @@
   $("chkTtsReadWithoutWinNotif").addEventListener("change", saveNow);
   $("chkTtsReadSender").addEventListener("change", saveNow);
   $("chkTtsPauseStt").addEventListener("change", saveNow);
+  $("chkTtsSchedule").addEventListener("change", () => {
+    updateScheduleHint();
+    saveNow();
+  });
+  $("ttsScheduleRanges").addEventListener("input", updateScheduleHint);
+  $("ttsScheduleRanges").addEventListener("change", saveNow);
   $("chkTtsDebugLog").addEventListener("change", () => {
     $("ttsDebugCard").style.display = $("chkTtsDebugLog").checked ? "block" : "none";
     saveNow();
