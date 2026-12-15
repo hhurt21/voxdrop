@@ -1,4 +1,6 @@
+pub mod aquestalk;
 pub mod launcher;
+pub mod mecari;
 pub mod queue;
 pub mod voicevox;
 

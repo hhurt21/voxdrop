@@ -590,8 +590,10 @@ impl MecariEngine {
         false
     }
 
+    /// Drops the instance and forgets an earlier load failure (e.g. after reinstalling).
     pub fn unload(&mut self) {
         self.loaded = None;
+        self.load_failed_at = None;
     }
 }
 

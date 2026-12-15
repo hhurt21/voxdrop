@@ -42,6 +42,9 @@ cc_binary(
 wasm_cc_binary(
     name = "mecari_standalone_wasm",
     cc_target = ":mecari_standalone",
-    standalone = True,
+    # Not `standalone = True`: that switches to the WASI platform, where the
+    # @xz dependency (needed for Mecari's embedded ICU data) is marked
+    # incompatible. The emscripten platform plus -sSTANDALONE_WASM in
+    # linkopts still yields a module that imports only WASI.
     tags = ["manual"],
 )

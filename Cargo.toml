@@ -19,6 +19,9 @@ flate2 = "1"
 windows-core = "0.61"
 lindera = { version = "7", default-features = false }
 encoding_rs = "0.8"
+# v1.10.0 Mecari: standalone Wasm runtime and .xz model decompression
+wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
+lzma-rs = "0.3"
 
 [features]
 # 日本語辞書（IPADIC 46 MB）を exe に埋め込む。普段は埋め込まず、dict/ipadic を梱包の圧縮部分に入れる。
