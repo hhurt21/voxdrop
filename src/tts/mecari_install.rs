@@ -19,8 +19,10 @@ const MODEL_BIN_BYTES: u64 = 29_374_808;
 /// Built by `.github/workflows/build-mecari-wasm.yml` and published on this repo's releases.
 const WASM_URL: &str =
     "https://github.com/hhurt21/voxdrop/releases/download/mecari-wasm-v1/mecari_standalone.wasm";
-/// Pinned once the `mecari-wasm-v1` release exists. Until then the download is not verified.
-const WASM_SHA256: Option<&str> = None;
+/// SHA-256 of `mecari_standalone.wasm` in the `mecari-wasm-v1` release
+/// (built from main 92efe1f, workflow run 49458405209). Size 3,542,276 bytes.
+const WASM_SHA256: Option<&str> =
+    Some("60831656cfb5b7015b87fc1bce77f618b80093c0c013b9139242e1602dd80330");
 
 pub const MECARI_RUNTIME_ID: &str = "mecari-wasm-runtime";
 pub const MECARI_MODEL_ID: &str = "mecari-prons-pitch";
