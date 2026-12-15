@@ -1,0 +1,53 @@
+# VoxDrop standalone Mecari Wasm (copied into a google/mecari checkout as
+# mecari/voxdrop_standalone/BUILD by build.sh). Apache-2.0, same as Mecari.
+
+load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+package(default_applicable_licenses = ["//mecari:license"])
+
+cc_binary(
+    name = "mecari_standalone",
+    srcs = ["mecari_c_api.cc"],
+    linkopts = [
+        "-sSTANDALONE_WASM=1",
+        # Without this the link output has no extension, emcc writes a bare wasm
+        # under that name and the emsdk wrapper packs nothing (empty .wasm).
+        "--oformat=wasm",
+        "--no-entry",
+        "-sINITIAL_MEMORY=41943040",
+        "-sALLOW_MEMORY_GROWTH=1",
+        "-sMAXIMUM_MEMORY=268435456",
+        "-sSTACK_SIZE=1048576",
+        "-sFILESYSTEM=0",
+        "-sDISABLE_EXCEPTION_CATCHING=1",
+        "-sERROR_ON_UNDEFINED_SYMBOLS=1",
+    ],
+    tags = ["manual"],
+    deps = [
+        "//mecari:input_normalization",
+        "//mecari:japanese_analyzer_linear",
+        "//mecari:japanese_analyzer_linear_resources",
+        "//mecari:japanese_lattice_mecari",
+        "//mecari:japanese_model_linear_cc_fbs",
+        "//mecari:japanese_node_mecari",
+        "//mecari:util",
+        "//mecari/pitch_accent:japanese_accent_label",
+        "//mecari/web_demo:wasm_icu_init",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@flatbuffers//:runtime_cc",
+    ],
+)
+
+wasm_cc_binary(
+    name = "mecari_standalone_wasm",
+    cc_target = ":mecari_standalone",
+    # Not `standalone = True`: that switches to the WASI platform, where the
+    # @xz dependency (needed for Mecari's embedded ICU data) is marked
+    # incompatible. The emscripten platform plus -sSTANDALONE_WASM in
+    # linkopts still yields a module that imports only WASI.
+    tags = ["manual"],
+)

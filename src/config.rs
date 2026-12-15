@@ -918,6 +918,12 @@ pub struct DiscordTtsConfig {
     pub debug_log_toasts: bool,
     /// Windows の Discord 通知を切っていても、UIA で未読・新着 DM を検知して読み上げる（デフォルト: true）
     pub read_without_windows_notifications: bool,
+    /// Discord の略語（www・gg・afk・vc など）を読みやすく直す（v1.10.0、デフォルト: true）
+    pub slang_normalize: bool,
+    /// Mecari で読みとアクセントを予測して VOICEVOX に渡す（v1.10.0、デフォルト: false）
+    pub use_mecari: bool,
+    /// Mecari を使わない時間がこの秒数続いたらメモリから外す（デフォルト: 30）
+    pub mecari_idle_unload_sec: u64,
     pub voicevox: VoicevoxConfig,
 }
 
@@ -939,6 +945,9 @@ impl Default for DiscordTtsConfig {
             read_schedule: crate::read_schedule::ReadScheduleConfig::default(),
             debug_log_toasts: false,
             read_without_windows_notifications: true,
+            slang_normalize: true,
+            use_mecari: false,
+            mecari_idle_unload_sec: 30,
             voicevox: VoicevoxConfig::default(),
         }
     }
@@ -1270,6 +1279,9 @@ mod tests {
         assert!(!parsed.discord_tts.enabled);
         assert!(parsed.discord_tts.dm_only);
         assert!(parsed.discord_tts.read_without_windows_notifications);
+        assert!(parsed.discord_tts.slang_normalize);
+        assert!(!parsed.discord_tts.use_mecari);
+        assert_eq!(parsed.discord_tts.mecari_idle_unload_sec, 30);
         assert!(parsed.discord_tts.pause_stt_while_speaking);
         assert_eq!(parsed.discord_tts.voicevox.base_url, "http://127.0.0.1:50021");
         assert_eq!(parsed.discord_tts.voicevox.speaker_id, 3);

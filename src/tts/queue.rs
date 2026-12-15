@@ -6,8 +6,9 @@
 
 use crate::config::DiscordTtsConfig;
 use crate::sound;
+use crate::tts::mecari::MecariEngine;
+use crate::tts::set_tts_playing;
 use crate::tts::voicevox::VoicevoxClient;
-use crate::tts::{set_tts_playing, TtsEngine};
 use rodio::OutputStream;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +41,32 @@ struct QueueInner {
 pub struct TtsQueueController {
     shared: Arc<(Mutex<QueueInner>, Condvar)>,
     stop_flag: Arc<AtomicBool>,
+    mecari: Arc<Mutex<MecariEngine>>,
+}
+
+/// 設定画面に出す Mecari の状態。
+#[derive(Debug, Clone)]
+pub struct MecariStatus {
+    pub installed: bool,
+    pub loaded: bool,
+    pub memory_bytes: usize,
+    pub dir: String,
+}
+
+/// Mecari で読みとアクセントを予測し、VOICEVOX に渡すカナを作る。
+/// 使わない設定・未導入・失敗のときは None（呼び出し側は通常の読み上げに戻す）。
+fn mecari_kana_for(mecari: &Mutex<MecariEngine>, text: &str) -> Option<String> {
+    let mut engine = mecari.lock().ok()?;
+    if !engine.is_installed() {
+        return None;
+    }
+    match engine.predict_aquestalk(text) {
+        Ok(kana) => Some(kana),
+        Err(err) => {
+            eprintln!("[voxdrop mecari] 予測を使わずに読み上げます: {}", err);
+            None
+        }
+    }
 }
 
 impl TtsQueueController {
@@ -56,8 +83,12 @@ impl TtsQueueController {
             Condvar::new(),
         ));
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let mecari_dir = crate::tts::mecari::default_mecari_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from(crate::tts::mecari::MECARI_DIR_NAME));
+        let mecari = Arc::new(Mutex::new(MecariEngine::new(mecari_dir)));
 
         let shared_bg = shared.clone();
+        let mecari_bg = mecari.clone();
         let stop_bg = stop_flag.clone();
         let status_cb = Arc::new(on_status);
 
@@ -81,10 +112,17 @@ impl TtsQueueController {
                         Err(_) => break,
                     };
                     while guard.jobs.is_empty() && !guard.shutdown {
-                        guard = match cvar.wait(guard) {
-                            Ok(g) => g,
+                        guard = match cvar.wait_timeout(guard, Duration::from_secs(1)) {
+                            Ok((g, _)) => g,
                             Err(_) => return,
                         };
+                        // 待っている間に、しばらく使っていない Mecari をメモリから外す
+                        let idle = Duration::from_secs(guard.config.mecari_idle_unload_sec.max(5));
+                        if let Ok(mut m) = mecari_bg.try_lock() {
+                            if m.is_loaded() {
+                                m.unload_if_idle(idle);
+                            }
+                        }
                     }
                     if guard.shutdown {
                         break;
@@ -98,8 +136,20 @@ impl TtsQueueController {
                 // Clear any stale stop signal from a previous cancellation before starting this job
                 stop_bg.store(false, Ordering::SeqCst);
 
+                // v1.10.0: Mecari で読み・アクセントを予測できればカナ経路で合成する
+                let kana = if cfg.use_mecari {
+                    mecari_kana_for(&mecari_bg, &job.text)
+                } else {
+                    None
+                };
+                let synth = |engine: &VoicevoxClient| {
+                    engine
+                        .synthesize_with_optional_kana(&job.text, kana.as_deref(), &cfg.voicevox)
+                        .map(|(wav, _used_kana)| wav)
+                };
+
                 // Synthesize via VOICEVOX Engine (fast TCP/health check & auto-launch if not yet running)
-                let wav_bytes = match engine.synthesize(&job.text, &cfg.voicevox) {
+                let wav_bytes = match synth(&engine) {
                     Ok(bytes) => bytes,
                     Err(first_err) => {
                         let retried = if cfg.voicevox.auto_launch {
@@ -114,7 +164,7 @@ impl TtsQueueController {
                                 &cfg.voicevox.base_url,
                                 &cfg.voicevox.exe_path,
                             ) {
-                                Ok(_) => engine.synthesize(&job.text, &cfg.voicevox),
+                                Ok(_) => synth(&engine),
                                 Err(launch_err) => Err(launch_err),
                             }
                         } else {
@@ -219,7 +269,40 @@ impl TtsQueueController {
             }
         });
 
-        Self { shared, stop_flag }
+        Self {
+            shared,
+            stop_flag,
+            mecari,
+        }
+    }
+
+    pub fn mecari_status(&self) -> MecariStatus {
+        match self.mecari.lock() {
+            Ok(m) => MecariStatus {
+                installed: m.is_installed(),
+                loaded: m.is_loaded(),
+                memory_bytes: m.memory_bytes(),
+                dir: m.dir().display().to_string(),
+            },
+            Err(_) => MecariStatus {
+                installed: false,
+                loaded: false,
+                memory_bytes: 0,
+                dir: String::new(),
+            },
+        }
+    }
+
+    /// 別スレッドで Mecari を使うとき用（プレビューなど）。
+    pub fn mecari_handle(&self) -> Arc<Mutex<MecariEngine>> {
+        self.mecari.clone()
+    }
+
+    /// ファイルを入れ直したあとなどに、読み込み済みの Mecari を外す。
+    pub fn unload_mecari(&self) {
+        if let Ok(mut m) = self.mecari.lock() {
+            m.unload();
+        }
     }
 
     pub fn update_config(&self, cfg: DiscordTtsConfig) {
