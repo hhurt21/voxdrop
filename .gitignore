@@ -24,3 +24,6 @@ voxdrop.config.json
 !assets/sounds/*.wav
 .DS_Store
 Thumbs.db
+
+# Mecari bench (tools/mecari-wasm/bench)
+/tools/mecari-wasm/bench/target/

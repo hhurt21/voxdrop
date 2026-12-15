@@ -1,0 +1,167 @@
+# Builds tools/mecari-wasm (google/mecari + a small C-ABI wrapper) into a
+# standalone WebAssembly module with no JS glue imports.
+#
+# - pull_request (only when the wrapper or this file changes): build + import
+#   check + smoke/benchmark, uploads the .wasm as a short-lived artifact.
+#   Nothing is published.
+# - workflow_dispatch: same, then publishes a GitHub Release (default tag
+#   mecari-wasm-v1) with mecari_standalone.wasm, SHA256SUMS.txt and
+#   THIRD_PARTY_NOTICES.txt. Run it by hand from the Actions tab.
+name: Build Mecari Wasm
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish (empty = build only)"
+        required: false
+        default: "mecari-wasm-v1"
+      mecari_ref:
+        description: "google/mecari commit to build"
+        required: false
+        default: "8c688b865ea15adec1c7d8a7454d5dee6aa8ea95"
+  pull_request:
+    paths:
+      - "tools/mecari-wasm/**"
+      - ".github/workflows/build-mecari-wasm.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-mecari-wasm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MECARI_REF: ${{ inputs.mecari_ref || '8c688b865ea15adec1c7d8a7454d5dee6aa8ea95' }}
+  # Same image google/mecari's own CI uses (clang + bazelisk preinstalled).
+  MECARI_CI_IMAGE: gcr.io/google.com/absl-177019/oss-linux-latest@sha256:fd9e2ce179533e027466d47157a7581aec99de5a72b46ac43165a5d58855d3ba
+  MODEL_URL: https://github.com/google/mecari/releases/download/models-20261212/mecari_prons_pitch.bin.xz
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Free up disk space on ubuntu-latest
+        run: |
+          echo "=== Disk usage BEFORE cleanup ==="
+          df -h
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /usr/share/swift \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost
+          sudo apt-get clean
+          docker system prune -af --volumes || true
+          echo "=== Disk usage AFTER cleanup ==="
+          df -h
+
+      - name: Checkout voxdrop
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout google/mecari
+        run: |
+          git init -q mecari
+          git -C mecari remote add origin https://github.com/google/mecari
+          git -C mecari fetch -q --depth 1 origin "${MECARI_REF}"
+          git -C mecari checkout -q FETCH_HEAD
+          git -C mecari log -1 --format='mecari %H %cd'
+
+      - name: Restore Bazel cache
+        uses: actions/cache@v4
+        with:
+          path: bazel-cache
+          key: mecari-wasm-${{ env.MECARI_REF }}-${{ hashFiles('tools/mecari-wasm/BUILD.bazel', 'tools/mecari-wasm/mecari_c_api.cc') }}
+          restore-keys: |
+            mecari-wasm-${{ env.MECARI_REF }}-
+            mecari-wasm-
+
+      - name: Build mecari_standalone.wasm
+        run: |
+          mkdir -p bazel-cache/disk bazel-cache/repo bazel-cache/root out
+          docker run --rm \
+            -v "${PWD}:/work" -w /work \
+            -v "${PWD}/bazel-cache/root:/root/.cache" \
+            "${MECARI_CI_IMAGE}" \
+            bash -c 'BAZEL_JOBS=2 tools/mecari-wasm/build.sh /work/mecari /work/out \
+              --disk_cache=/work/bazel-cache/disk --repository_cache=/work/bazel-cache/repo \
+              && bazel_out="$(cd /work/mecari && bazel info output_base)" \
+              && python3 tools/mecari-wasm/collect_notices.py "${bazel_out}/external" /work/mecari /work/out/THIRD_PARTY_NOTICES.txt \
+              && chown -R '"$(id -u):$(id -g)"' /work/out /work/bazel-cache /work/mecari'
+          df -h
+
+      - name: Check imports (no JS glue)
+        run: |
+          python3 tools/mecari-wasm/check_imports.py out/mecari_standalone.wasm \
+            --require-export mecari_alloc --require-export mecari_free \
+            --require-export mecari_init --require-export mecari_predict \
+            --require-export mecari_destroy --require-export memory
+          curl -sSL https://github.com/bytecodealliance/wasm-tools/releases/download/v1.243.0/wasm-tools-1.243.0-x86_64-linux.tar.gz | tar xz
+          ./wasm-tools-1.243.0-x86_64-linux/wasm-tools print out/mecari_standalone.wasm | grep -E '^\s*\(import ' | tee imports.txt
+          if grep -v '"wasi_snapshot_preview1"' imports.txt; then
+            echo "::error::non-WASI imports found"; exit 1
+          fi
+          ls -l out/
+
+      - name: Smoke test and timing (wasmi)
+        run: |
+          curl -sSL -o mecari_prons_pitch.bin.xz "${MODEL_URL}"
+          cd tools/mecari-wasm/bench
+          CARGO_BUILD_JOBS=2 cargo test --release
+          CARGO_BUILD_JOBS=2 cargo run --release -- \
+            ../../../out/mecari_standalone.wasm ../../../mecari_prons_pitch.bin.xz
+
+      - name: SHA256SUMS
+        run: |
+          cd out
+          sha256sum mecari_standalone.wasm THIRD_PARTY_NOTICES.txt > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload build (pull requests only)
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mecari-standalone-wasm
+          path: out/
+          retention-days: 7
+
+      - name: Upload for release job
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: mecari-release-files
+          path: out/
+          retention-days: 1
+
+  release:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mecari-release-files
+          path: out
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          notes="Standalone Mecari Wasm for VoxDrop (google/mecari ${MECARI_REF}). Model: mecari_prons_pitch.bin from google/mecari models-20261212 (Apache-2.0)."
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" --repo "${REPO}" --clobber \
+              out/mecari_standalone.wasm out/SHA256SUMS.txt out/THIRD_PARTY_NOTICES.txt
+          else
+            gh release create "${TAG}" --repo "${REPO}" --title "${TAG}" --notes "${notes}" \
+              --target "${GITHUB_SHA}" --latest=false \
+              out/mecari_standalone.wasm out/SHA256SUMS.txt out/THIRD_PARTY_NOTICES.txt
+          fi

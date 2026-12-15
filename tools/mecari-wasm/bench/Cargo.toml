@@ -1,0 +1,23 @@
+# CI smoke test + timing for mecari_standalone.wasm on wasmi (Gate 0.3).
+# Compiles VoxDrop's own src/tts/mecari.rs and src/tts/aquestalk.rs, so the
+# code that ships is the code that is measured.
+[package]
+name = "mecari-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "mecari-bench"
+path = "src/main.rs"
+
+[dependencies]
+wasmi = "2"
+lzma-rs = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+[workspace]

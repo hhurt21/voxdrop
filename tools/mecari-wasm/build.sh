@@ -1,0 +1,28 @@
+#!/bin/bash
+# Builds mecari_standalone.wasm from a google/mecari checkout.
+# usage: build.sh <mecari-checkout-dir> <output-dir> [extra bazel args...]
+# Runs inside the google/mecari CI container (clang + bazel preinstalled).
+set -euo pipefail
+
+mecari_dir="$(cd "${1:?mecari checkout dir}" && pwd)"
+out_dir="${2:?output dir}"
+shift 2
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+pkg="${mecari_dir}/mecari/voxdrop_standalone"
+mkdir -p "${pkg}" "${out_dir}"
+cp -f "${here}/mecari_c_api.cc" "${pkg}/mecari_c_api.cc"
+cp -f "${here}/BUILD.bazel" "${pkg}/BUILD"
+
+# Bazel 9 is what google/mecari's own CI uses.
+grep -qx '9.x' "${mecari_dir}/.bazelversion" 2>/dev/null || echo "9.x" > "${mecari_dir}/.bazelversion"
+
+(cd "${mecari_dir}" && bazel build --config=opt \
+  --jobs="${BAZEL_JOBS:-2}" --local_resources=memory=HOST_RAM*.75 \
+  "$@" //mecari/voxdrop_standalone:mecari_standalone_wasm)
+
+bin="${mecari_dir}/bazel-bin/mecari/voxdrop_standalone/mecari_standalone_wasm"
+wasm="$(find -L "${bin}" -maxdepth 1 -name '*.wasm' | head -n 1)"
+[[ -n "${wasm}" ]] || { echo "no .wasm produced under ${bin}" >&2; ls -la "${bin}" >&2; exit 1; }
+cp -f "${wasm}" "${out_dir}/mecari_standalone.wasm"
+ls -l "${out_dir}/mecari_standalone.wasm"
