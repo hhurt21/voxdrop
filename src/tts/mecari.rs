@@ -475,6 +475,14 @@ fn define_missing_import_stubs(
                 import.name()
             ));
         };
+        // Emscripten tells the embedder about memory.grow; nothing to do on our side.
+        if import.module() == "env" && import.name() == "emscripten_notify_memory_growth" {
+            let func = Func::new(&mut *store, ty, |_caller, _params, _results| Ok(()));
+            linker
+                .define(import.module(), import.name(), func)
+                .map_err(|e| format!("スタブの登録に失敗しました: {e}"))?;
+            continue;
+        }
         if import.module() != WASI {
             return Err(format!(
                 "Mecari Wasm が JS 側の関数を要求しています: {}.{}",

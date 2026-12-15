@@ -111,7 +111,7 @@ jobs:
             --require-export mecari_destroy --require-export memory
           curl -sSL https://github.com/bytecodealliance/wasm-tools/releases/download/v1.243.0/wasm-tools-1.243.0-x86_64-linux.tar.gz | tar xz
           ./wasm-tools-1.243.0-x86_64-linux/wasm-tools print out/mecari_standalone.wasm | grep -E '^\s*\(import ' | tee imports.txt
-          if grep -v '"wasi_snapshot_preview1"' imports.txt; then
+          if grep -v -e '"wasi_snapshot_preview1"' -e '"env" "emscripten_notify_memory_growth"' imports.txt; then
             echo "::error::non-WASI imports found"; exit 1
           fi
           ls -l out/

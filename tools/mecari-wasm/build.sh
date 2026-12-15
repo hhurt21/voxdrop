@@ -17,7 +17,12 @@ cp -f "${here}/BUILD.bazel" "${pkg}/BUILD"
 # Bazel 9 is what google/mecari's own CI uses.
 grep -qx '9.x' "${mecari_dir}/.bazelversion" 2>/dev/null || echo "9.x" > "${mecari_dir}/.bazelversion"
 
+# google/mecari builds everything with -fno-exceptions except marisa-trie
+# (.bazelrc adds -fexceptions for it). Nothing in Mecari catches its exceptions,
+# so ignore them there too: otherwise emscripten emits invoke_* JS imports.
+# A throw then traps, which the VoxDrop host treats as "fall back to VOICEVOX".
 (cd "${mecari_dir}" && bazel build --config=opt \
+  '--per_file_copt=external/.*marisa.*@-fignore-exceptions' \
   --jobs="${BAZEL_JOBS:-2}" --local_resources=memory=HOST_RAM*.75 \
   "$@" //mecari/voxdrop_standalone:mecari_standalone_wasm)
 
