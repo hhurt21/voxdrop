@@ -145,6 +145,7 @@ fn resolve_download_spec_with_entries(
                 e.local_rel_path.trim().trim_end_matches(".tar.bz2")
             ),
             ArchiveType::Zip => format!("{}.zip", e.local_rel_path.trim().trim_end_matches(".zip")),
+            ArchiveType::Xz => format!("{}.xz", e.local_rel_path.trim().trim_end_matches(".xz")),
             ArchiveType::RawFile => e.local_rel_path.trim().to_string(),
         }
     } else {
@@ -1137,6 +1138,20 @@ where
     F: Fn(&str, u8, &str),
 {
     let spec = resolve_download_spec_merged(model_id, data_dir, custom_url, custom_filename)?;
+    download_spec_into(&spec, target_dir, on_progress)
+}
+
+/// Downloads an already-resolved spec into `target_dir` (resume, mirrors, SHA-256, unpacking).
+/// Used by catalog downloads and by downloads that are not in `models_catalog.json`
+/// (e.g. the Mecari files for TTS, v1.10.0).
+pub fn download_spec_into<F>(
+    spec: &ModelDownloadSpec,
+    target_dir: &Path,
+    on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: Fn(&str, u8, &str),
+{
     fs::create_dir_all(target_dir)
         .map_err(|e| format!("モデル保存先フォルダの作成に失敗しました: {}", e))?;
 
@@ -1279,6 +1294,24 @@ where
             on_progress(&spec.id, 100, "zip 展開が完了しました");
             Ok(extract_dest)
         }
+        ArchiveType::Xz => {
+            on_progress(
+                &spec.id,
+                88,
+                &format!("SHA-256 ({}) 確認済・xz 展開中...", short_sha),
+            );
+            let out_name = spec
+                .filename
+                .strip_suffix(".xz")
+                .filter(|n| !n.is_empty())
+                .unwrap_or(spec.filename.as_str());
+            let out_path = target_dir.join(out_name);
+            let res = decompress_xz_file(&tmp_path, &out_path);
+            let _ = fs::remove_file(&tmp_path);
+            res?;
+            on_progress(&spec.id, 100, &format!("xz 展開が完了しました: {}", out_name));
+            Ok(out_path)
+        }
         ArchiveType::RawFile => {
             if dest_path.exists() {
                 let _ = fs::remove_file(&dest_path);
@@ -1293,6 +1326,29 @@ where
             Ok(dest_path)
         }
     }
+}
+
+/// Decompresses an `.xz` file with pure-Rust lzma-rs (no tar.exe / external tools).
+/// Writes to `<out>.part` first so a half-written file never looks installed.
+pub fn decompress_xz_file(src: &Path, out: &Path) -> Result<(), String> {
+    use std::io::{BufReader, BufWriter, Write};
+    let part = out.with_extension("part");
+    let input = fs::File::open(src).map_err(|e| format!("xz ファイルを開けません: {}", e))?;
+    let output = fs::File::create(&part).map_err(|e| format!("展開先を作れません: {}", e))?;
+    let mut reader = BufReader::new(input);
+    let mut writer = BufWriter::new(output);
+    let res = lzma_rs::xz_decompress(&mut reader, &mut writer)
+        .map_err(|e| format!("xz 展開に失敗しました: {:?}", e))
+        .and_then(|_| writer.flush().map_err(|e| format!("書き込みに失敗しました: {}", e)));
+    drop(writer);
+    if let Err(e) = res {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    if out.exists() {
+        let _ = fs::remove_file(out);
+    }
+    fs::rename(&part, out).map_err(|e| format!("展開したファイルの配置に失敗しました: {}", e))
 }
 
 #[cfg(test)]

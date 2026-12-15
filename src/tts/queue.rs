@@ -293,16 +293,9 @@ impl TtsQueueController {
         }
     }
 
-    /// 設定画面のプレビュー用。Mecari が作るカナをそのまま返す。
-    pub fn preview_mecari(&self, text: &str) -> Result<String, String> {
-        let mut m = self
-            .mecari
-            .lock()
-            .map_err(|_| "Mecari の状態を読めませんでした".to_string())?;
-        if !m.is_installed() {
-            return Err("Mecari のファイルがまだ入っていません".into());
-        }
-        m.predict_aquestalk(text)
+    /// 別スレッドで Mecari を使うとき用（プレビューなど）。
+    pub fn mecari_handle(&self) -> Arc<Mutex<MecariEngine>> {
+        self.mecari.clone()
     }
 
     /// ファイルを入れ直したあとなどに、読み込み済みの Mecari を外す。

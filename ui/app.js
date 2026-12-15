@@ -158,7 +158,32 @@
     return prefix + "_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
   }
 
+  // v1.10.0: 画面に項目は無いが、保存時に消さないよう読み込んだ値を持っておく
+  let ttsMecariIdleUnloadSec = 30;
+
+  function renderMecariStatus(ev) {
+    const badge = $("mecariStatusBadge");
+    const btn = $("btnMecariInstall");
+    if (ev.installing) {
+      badge.textContent = "Mecari: ダウンロード中";
+      badge.className = "pill active";
+    } else if (!ev.installed) {
+      badge.textContent = "Mecari: 未導入";
+      badge.className = "pill warn";
+    } else if (ev.loaded) {
+      badge.textContent = `Mecari: 使用中 (${Number(ev.memory_mb || 0).toFixed(0)}MB)`;
+      badge.className = "pill ok";
+    } else {
+      badge.textContent = "Mecari: 導入済み";
+      badge.className = "pill ok";
+    }
+    btn.disabled = !!ev.installing;
+    btn.style.display = ev.installed && !ev.installing ? "none" : "";
+    $("btnMecariPreview").disabled = !ev.installed;
+  }
+
   function switchTab(tabName) {
+    if (tabName === "dm-tts") send({ type: "MecariGetStatus" });
     document.querySelectorAll(".nav-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tabName);
     });
@@ -908,6 +933,9 @@
     $("chkTtsEnabled").checked = !!tts.enabled;
     $("chkTtsDmOnly").checked = tts.dm_only !== false;
     $("chkTtsReadWithoutWinNotif").checked = tts.read_without_windows_notifications !== false;
+    $("chkTtsSlangNormalize").checked = tts.slang_normalize !== false;
+    $("chkTtsUseMecari").checked = !!tts.use_mecari;
+    ttsMecariIdleUnloadSec = tts.mecari_idle_unload_sec != null ? tts.mecari_idle_unload_sec : 30;
     $("chkTtsReadSender").checked = tts.read_sender_name !== false;
     $("chkTtsPauseStt").checked = tts.pause_stt_while_speaking !== false;
     $("chkTtsDebugLog").checked = !!tts.debug_log_toasts;
@@ -1114,6 +1142,9 @@
         enabled: $("chkTtsEnabled").checked,
         dm_only: $("chkTtsDmOnly").checked,
         read_without_windows_notifications: $("chkTtsReadWithoutWinNotif").checked,
+        slang_normalize: $("chkTtsSlangNormalize").checked,
+        use_mecari: $("chkTtsUseMecari").checked,
+        mecari_idle_unload_sec: ttsMecariIdleUnloadSec,
         read_sender_name: $("chkTtsReadSender").checked,
         template: $("ttsTemplate").value || "{sender}さんから。{message}",
         max_chars: parseInt($("ttsMaxChars").value, 10) || 80,
@@ -1823,6 +1854,22 @@
   $("chkTtsDmOnly").addEventListener("change", saveNow);
   $("chkTtsReadWithoutWinNotif").addEventListener("change", saveNow);
   $("chkTtsReadSender").addEventListener("change", saveNow);
+  $("chkTtsSlangNormalize").addEventListener("change", saveNow);
+  $("chkTtsUseMecari").addEventListener("change", () => {
+    saveNow();
+    send({ type: "MecariGetStatus" });
+  });
+  $("btnMecariInstall").addEventListener("click", () => {
+    $("mecariProgressWrap").style.display = "block";
+    $("mecariProgressText").textContent = "ダウンロードを始めています...";
+    $("mecariProgressBar").style.width = "0%";
+    send({ type: "MecariInstall" });
+  });
+  $("btnMecariPreview").addEventListener("click", () => {
+    saveNow();
+    $("mecariPreviewLine").textContent = "読みを予測しています...";
+    send({ type: "MecariPreview", text: $("ttsTestText").value || "" });
+  });
   $("chkTtsPauseStt").addEventListener("change", saveNow);
   $("chkTtsDebugLog").addEventListener("change", () => {
     $("ttsDebugCard").style.display = $("chkTtsDebugLog").checked ? "block" : "none";
@@ -3186,6 +3233,25 @@
       }
       case "ToastDebugLog":
         addToastDebugLog(ev.text);
+        break;
+      case "MecariStatus":
+        renderMecariStatus(ev);
+        break;
+      case "MecariInstallProgress": {
+        $("mecariProgressWrap").style.display = "block";
+        $("mecariProgressText").textContent = ev.message || "";
+        $("mecariProgressBar").style.width = Math.min(100, Math.max(0, ev.progress || 0)) + "%";
+        if (ev.done && ev.ok) {
+          setTimeout(() => {
+            $("mecariProgressWrap").style.display = "none";
+          }, 3000);
+        }
+        break;
+      }
+      case "MecariPreview":
+        $("mecariPreviewLine").textContent = ev.ok
+          ? `VOICEVOX に渡す読み: ${ev.kana}`
+          : `Mecari では読めませんでした（通常の読み上げになります）: ${ev.message || ""}`;
         break;
       case "DiagnosticsUpdated":
         diagnosticsItems = ev.items || [];

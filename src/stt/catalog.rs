@@ -44,6 +44,9 @@ pub enum ArchiveType {
     RawFile,
     TarBz2,
     Zip,
+    /// Single-file `.xz` (unpacked in-process with lzma-rs). Not used in
+    /// models_catalog.json, so older VoxDrop builds can still read the online catalog.
+    Xz,
 }
 
 impl Default for ArchiveType {
