@@ -22,7 +22,14 @@ grep -qx '9.x' "${mecari_dir}/.bazelversion" 2>/dev/null || echo "9.x" > "${meca
   "$@" //mecari/voxdrop_standalone:mecari_standalone_wasm)
 
 bin="${mecari_dir}/bazel-bin/mecari/voxdrop_standalone/mecari_standalone_wasm"
-wasm="$(find -L "${bin}" -maxdepth 1 -name '*.wasm' | head -n 1)"
-[[ -n "${wasm}" ]] || { echo "no .wasm produced under ${bin}" >&2; ls -la "${bin}" >&2; exit 1; }
+ls -la "${bin}" >&2
+wasm="${bin}/mecari_standalone.wasm"
+if [[ ! -s "${wasm}" ]]; then
+  echo "mecari_standalone.wasm is missing or empty under ${bin}" >&2
+  exit 1
+fi
 cp -f "${wasm}" "${out_dir}/mecari_standalone.wasm"
+chmod 644 "${out_dir}/mecari_standalone.wasm"
 ls -l "${out_dir}/mecari_standalone.wasm"
+# For THIRD_PARTY_NOTICES.txt, which is written outside this container.
+(cd "${mecari_dir}" && bazel info output_base) > "${out_dir}/.bazel_output_base"

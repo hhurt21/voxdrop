@@ -76,7 +76,10 @@ jobs:
       - name: Restore Bazel cache
         uses: actions/cache@v4
         with:
-          path: bazel-cache
+          # Only the action and download caches; the output base is large and rebuilt cheaply from these.
+          path: |
+            bazel-cache/disk
+            bazel-cache/repo
           key: mecari-wasm-${{ env.MECARI_REF }}-${{ hashFiles('tools/mecari-wasm/BUILD.bazel', 'tools/mecari-wasm/mecari_c_api.cc') }}
           restore-keys: |
             mecari-wasm-${{ env.MECARI_REF }}-
@@ -89,11 +92,15 @@ jobs:
             -v "${PWD}:/work" -w /work \
             -v "${PWD}/bazel-cache/root:/root/.cache" \
             "${MECARI_CI_IMAGE}" \
-            bash -c 'BAZEL_JOBS=2 tools/mecari-wasm/build.sh /work/mecari /work/out \
-              --disk_cache=/work/bazel-cache/disk --repository_cache=/work/bazel-cache/repo \
-              && bazel_out="$(cd /work/mecari && bazel info output_base)" \
-              && python3 tools/mecari-wasm/collect_notices.py "${bazel_out}/external" /work/mecari /work/out/THIRD_PARTY_NOTICES.txt \
-              && chown -R '"$(id -u):$(id -g)"' /work/out /work/bazel-cache /work/mecari'
+            bash -c 'BAZEL_JOBS=4 tools/mecari-wasm/build.sh /work/mecari /work/out \
+              --disk_cache=/work/bazel-cache/disk --repository_cache=/work/bazel-cache/repo; \
+              rc=$?; chown -R '"$(id -u):$(id -g)"' /work/out /work/bazel-cache /work/mecari; exit $rc'
+          # The mecari CI image has no python3, so the notices are collected here.
+          # /root/.cache inside the container is bazel-cache/root on the runner.
+          bazel_out="$(sed "s#^/root/.cache#${PWD}/bazel-cache/root#" out/.bazel_output_base)"
+          rm -f out/.bazel_output_base
+          python3 tools/mecari-wasm/collect_notices.py "${bazel_out}/external" mecari out/THIRD_PARTY_NOTICES.txt
+          head -c 600 out/THIRD_PARTY_NOTICES.txt; echo
           df -h
 
       - name: Check imports (no JS glue)
