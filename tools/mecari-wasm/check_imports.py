@@ -82,7 +82,11 @@ def main():
     print(f"exports ({len(exports)}):")
     for field, _ in exports:
         print(f"  {field}")
-    bad = [i for i in imports if i[0] != "wasi_snapshot_preview1"]
+    # emscripten_notify_memory_growth is a no-op notification the host stubs.
+    allowed_env = {"emscripten_notify_memory_growth"}
+    bad = [i for i in imports
+           if i[0] != "wasi_snapshot_preview1"
+           and not (i[0] == "env" and i[1] in allowed_env)]
     missing = [r for r in required if r not in {e[0] for e in exports}]
     if bad:
         print(f"FAIL: {len(bad)} non-WASI import(s) (JS glue)")
