@@ -11,6 +11,9 @@ cc_binary(
     srcs = ["mecari_c_api.cc"],
     linkopts = [
         "-sSTANDALONE_WASM=1",
+        # Without this the link output has no extension, emcc writes a bare wasm
+        # under that name and the emsdk wrapper packs nothing (empty .wasm).
+        "--oformat=wasm",
         "--no-entry",
         "-sINITIAL_MEMORY=41943040",
         "-sALLOW_MEMORY_GROWTH=1",
