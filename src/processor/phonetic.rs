@@ -3,6 +3,7 @@
 
 use crate::config::DictionaryEntry;
 use crate::processor::ngram::PersonalNgramModel;
+pub use crate::processor::reading_completion::ReadingCompleter;
 use lindera::dictionary::load_dictionary;
 use lindera::mode::Mode;
 use lindera::segmenter::Segmenter;
@@ -198,15 +199,38 @@ pub fn segment_morphemes_with_readings(text: &str) -> Vec<MorphemeToken> {
     }]
 }
 
+/// v1.10.1: [`segment_morphemes_with_readings`] のあと、読みに漢字が残った形態素（未知語・
+/// 予備の表で読めなかった漢字）だけを `completer`（Mecari）の読みで補う。品詞と区切りは Lindera のまま。
+/// `completer` が None・未導入・失敗のときは Lindera だけの結果と同じ。
+pub fn segment_morphemes_with_completion(
+    text: &str,
+    completer: Option<&dyn ReadingCompleter>,
+) -> Vec<MorphemeToken> {
+    let mut toks = segment_morphemes_with_readings(text);
+    if let Some(c) = completer {
+        crate::processor::reading_completion::complete_unresolved_readings(text, &mut toks, c);
+    }
+    toks
+}
+
 /// Converts any mixed Japanese (Kanji/Kana/Alnum) string into its full hiragana reading
 /// via morphological analysis (`lindera` IPADIC) (#1).
 pub fn to_full_hiragana_reading(text: &str) -> String {
+    to_full_hiragana_reading_with(text, None)
+}
+
+fn to_full_hiragana_reading_with(text: &str, completer: Option<&dyn ReadingCompleter>) -> String {
     let mut out = String::new();
-    for tok in segment_morphemes_with_readings(text) {
+    for tok in segment_morphemes_with_completion(text, completer) {
         let cleaned = strip_punctuation_and_ws(&tok.reading_hira);
         out.push_str(&cleaned);
     }
     out
+}
+
+/// [`to_normalized_mora`] の読み補完つき版（v1.10.1、音韻置換の登録語の読みに使う）。
+pub fn to_normalized_mora_with(raw: &str, completer: Option<&dyn ReadingCompleter>) -> String {
+    strip_punctuation_and_ws(&to_full_hiragana_reading_with(raw, completer))
 }
 
 /// Normalizes text for mora comparison: full morphological Kanji->Hiragana conversion,
@@ -291,11 +315,26 @@ fn spans_overlap(a: (usize, usize), b: &[(usize, usize)]) -> bool {
 /// Non-LLM automatic phonetic dictionary correction (#1 + #2 + #4):
 /// Segments `text` via Lindera and slides 1..=4 morphemes to replace homophones or near-homophone
 /// misrecognitions with registered dictionary terms (>= 3 moras only to prevent short-word misfires).
+/// v1.10.1 からアプリは読み補完つきの `_with` 版を呼ぶ（これはテストと互換用）。
+#[allow(dead_code)]
 pub fn apply_phonetic_dictionary_correction(
     text: &str,
     dictionary: &[DictionaryEntry],
     low_conf_spans: &[(usize, usize)],
     ngram: Option<&PersonalNgramModel>,
+) -> String {
+    apply_phonetic_dictionary_correction_with(text, dictionary, low_conf_spans, ngram, None)
+}
+
+/// [`apply_phonetic_dictionary_correction`] に、Lindera が読めなかった漢字の読みを
+/// `completer`（Mecari）で補う機能を足したもの（v1.10.1）。`completer` が None なら元と同じ。
+/// 品詞判定・助詞スキップ・3 モーラ下限・N-gram リランキングはそのまま。
+pub fn apply_phonetic_dictionary_correction_with(
+    text: &str,
+    dictionary: &[DictionaryEntry],
+    low_conf_spans: &[(usize, usize)],
+    ngram: Option<&PersonalNgramModel>,
+    completer: Option<&dyn ReadingCompleter>,
 ) -> String {
     if text.trim().is_empty() || dictionary.is_empty() {
         return text.to_string();
@@ -310,10 +349,10 @@ pub fn apply_phonetic_dictionary_correction(
             continue;
         }
         // Derive readings from both the canonical `to` word and optional `from` reading hint
-        let mut seeds = vec![to_normalized_mora(to)];
+        let mut seeds = vec![to_normalized_mora_with(to, completer)];
         let from_t = entry.from.trim();
         if !from_t.is_empty() && from_t != to {
-            let from_m = to_normalized_mora(from_t);
+            let from_m = to_normalized_mora_with(from_t, completer);
             if !from_m.is_empty() && !seeds.contains(&from_m) {
                 seeds.push(from_m);
             }
@@ -339,7 +378,7 @@ pub fn apply_phonetic_dictionary_correction(
         return text.to_string();
     }
 
-    let morphemes = segment_morphemes_with_readings(text);
+    let morphemes = segment_morphemes_with_completion(text, completer);
     if morphemes.is_empty() {
         return text.to_string();
     }
@@ -776,6 +815,216 @@ mod tests {
         ];
         let out = apply_phonetic_dictionary_correction("今日の気象獣いく？木をつけて", &dict, &[], None);
         assert_eq!(out, "今日の輝晶獣いく？木をつけて");
+    }
+
+    // --- v1.10.1: Mecari による読み補完 ---------------------------------
+
+    use crate::tts::mecari::PronPart;
+    use std::cell::RefCell;
+
+    /// 決まった読みを返す偽の Mecari。聞かれた文を記録する。
+    struct FakeMecari {
+        /// (表記, 発音) を文の頭から当てはめる
+        words: Vec<(&'static str, &'static str)>,
+        asked: RefCell<Vec<String>>,
+    }
+
+    impl FakeMecari {
+        fn new(words: Vec<(&'static str, &'static str)>) -> Self {
+            Self { words, asked: RefCell::new(Vec::new()) }
+        }
+    }
+
+    impl ReadingCompleter for FakeMecari {
+        fn predict_parts(&self, text: &str) -> Result<Vec<PronPart>, String> {
+            self.asked.borrow_mut().push(text.to_string());
+            let mut rest = text;
+            let mut parts = Vec::new();
+            'outer: while !rest.is_empty() {
+                for (surf, pron) in &self.words {
+                    if let Some(r) = rest.strip_prefix(surf) {
+                        parts.push(PronPart {
+                            phrase_start: Some(true),
+                            down: 0,
+                            pron: pron.to_string(),
+                            surface: surf.to_string(),
+                        });
+                        rest = r;
+                        continue 'outer;
+                    }
+                }
+                // 知らない文字は 1 文字ずつ、そのまま仮名として返す
+                let c = rest.chars().next().unwrap();
+                parts.push(PronPart {
+                    phrase_start: Some(false),
+                    down: 0,
+                    pron: c.to_string(),
+                    surface: c.to_string(),
+                });
+                rest = &rest[c.len_utf8()..];
+            }
+            Ok(parts)
+        }
+        fn use_cache(&self) -> bool {
+            false
+        }
+    }
+
+    /// 常に失敗する Mecari（読み込み失敗・推論失敗の代わり）
+    struct BrokenMecari;
+    impl ReadingCompleter for BrokenMecari {
+        fn predict_parts(&self, _text: &str) -> Result<Vec<PronPart>, String> {
+            Err("テスト用の失敗".into())
+        }
+        fn use_cache(&self) -> bool {
+            false
+        }
+    }
+
+    fn entry(from: &str, to: &str) -> DictionaryEntry {
+        DictionaryEntry { from: from.into(), to: to.into() }
+    }
+
+    #[test]
+    fn mecari_reading_completion_makes_dictionary_hit() {
+        // 「瘴石」は IPADIC が読めず、読みが漢字のまま残る（2 文字なので 3 モーラ下限で対象外になる）
+        let lindera_only = segment_morphemes_with_readings("瘴石");
+        assert!(lindera_only.iter().any(|t| t.reading_hira.contains('瘴')));
+        let mecari = FakeMecari::new(vec![("瘴", "しょー"), ("石", "いし")]);
+        let dict = vec![entry("", "瘴石")];
+
+        // (a-1) 登録語側: 読みを補うと、ひらがなで出た発話に辞書置換が効く
+        let before = apply_phonetic_dictionary_correction("しょういしを拾った", &dict, &[], None);
+        assert_eq!(before, "しょういしを拾った");
+        let after = apply_phonetic_dictionary_correction_with(
+            "しょういしを拾った",
+            &dict,
+            &[],
+            None,
+            Some(&mecari),
+        );
+        assert_eq!(after, "瘴石を拾った");
+        assert_eq!(to_normalized_mora_with("瘴石", Some(&mecari)), "しょういし");
+
+        // (a-2) 発話側: 読めない漢字で出た発話も、読みで登録語に当たる
+        let dict2 = vec![entry("しょういし", "ショウイシ")];
+        let out = apply_phonetic_dictionary_correction_with(
+            "瘴石を拾った",
+            &dict2,
+            &[],
+            None,
+            Some(&mecari),
+        );
+        assert_eq!(out, "ショウイシを拾った");
+    }
+
+    #[test]
+    fn mecari_reading_completion_keeps_existing_safety_guards() {
+        // Lindera が読める文では Mecari に聞かない（今の動作と同じ）
+        let mecari = FakeMecari::new(vec![]);
+        let dict = vec![entry("", "輝晶獣"), entry("", "気")];
+        let out = apply_phonetic_dictionary_correction_with(
+            "今日の気象獣いく？木をつけて",
+            &dict,
+            &[],
+            None,
+            Some(&mecari),
+        );
+        assert_eq!(out, "今日の輝晶獣いく？木をつけて");
+        assert!(mecari.asked.borrow().is_empty(), "読める文で Mecari を呼んだ: {:?}", mecari.asked.borrow());
+
+        // 助詞・助動詞の読みや品詞は書き換えない（Mecari は「を」を「お」と読むが使わない）
+        let mecari = FakeMecari::new(vec![("瘴", "しょー"), ("石", "いし"), ("を", "お")]);
+        let toks = segment_morphemes_with_completion("瘴石を拾った", Some(&mecari));
+        let wo = toks.iter().find(|t| t.surface == "を").expect("を");
+        assert_eq!(wo.reading_hira, "を");
+        assert_eq!(wo.pos, "助詞");
+        let ta = toks.iter().find(|t| t.surface == "た").expect("た");
+        assert_eq!(ta.pos, "助動詞");
+
+        // 補った読みが 2 モーラ以下なら、今までどおり音韻置換しない
+        let short = FakeMecari::new(vec![("瘴", "しょ")]);
+        let dict = vec![entry("", "瘴")];
+        let out = apply_phonetic_dictionary_correction_with("しょを見た", &dict, &[], None, Some(&short));
+        assert_eq!(out, "しょを見た");
+
+        // 助詞で始まるかたまりは置換しない（助詞スキップ）
+        let mecari = FakeMecari::new(vec![("瘴", "しょー"), ("石", "いし")]);
+        let dict = vec![entry("", "瘴石")];
+        let out = apply_phonetic_dictionary_correction_with("をしょういし", &dict, &[], None, Some(&mecari));
+        assert!(out.starts_with('を'), "助詞ごと置換された: {out}");
+
+        // Mecari が読めない語（*）は Lindera の結果のまま
+        let unknown = FakeMecari::new(vec![("瘴", "*"), ("石", "いし")]);
+        let toks = segment_morphemes_with_completion("瘴石", Some(&unknown));
+        assert_eq!(
+            toks.iter().map(|t| t.reading_hira.as_str()).collect::<String>(),
+            lindera_reading("瘴石")
+        );
+    }
+
+    fn lindera_reading(text: &str) -> String {
+        segment_morphemes_with_readings(text)
+            .iter()
+            .map(|t| t.reading_hira.clone())
+            .collect()
+    }
+
+    #[test]
+    fn mecari_missing_or_failing_falls_back_to_lindera_only() {
+        let dict = vec![entry("", "瘴石"), entry("", "輝晶獣")];
+        let texts = ["しょういしを拾った", "瘴石を拾った", "今日の気象獣いく？"];
+
+        // 未導入: 本物の MecariEngine を空のフォルダに向ける
+        let empty = std::env::temp_dir().join(format!("voxdrop-no-mecari-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&empty);
+        let engine = std::sync::Mutex::new(crate::tts::mecari::MecariEngine::new(empty.clone()));
+        // 読み込みに失敗する Mecari
+        let broken = BrokenMecari;
+
+        for text in texts {
+            let lindera = apply_phonetic_dictionary_correction(text, &dict, &[], None);
+            let missing =
+                apply_phonetic_dictionary_correction_with(text, &dict, &[], None, Some(&engine));
+            let failing =
+                apply_phonetic_dictionary_correction_with(text, &dict, &[], None, Some(&broken));
+            assert_eq!(missing, lindera, "未導入で結果が変わった: {text}");
+            assert_eq!(failing, lindera, "失敗で結果が変わった: {text}");
+        }
+        assert_eq!(lindera_reading("瘴石"), to_full_hiragana_reading("瘴石"));
+        // 未導入のときは何も読み込まない（待機時のメモリは 0 のまま）
+        let e = engine.lock().unwrap();
+        assert!(!e.is_loaded());
+        assert_eq!(e.memory_bytes(), 0);
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    /// 本物の Mecari が入っている PC だけで動く確認（入っていなければ何もしない）。
+    #[test]
+    fn real_mecari_completes_unknown_kanji_when_installed() {
+        let Some(dir) = crate::tts::mecari::default_mecari_dir() else { return };
+        if !crate::tts::mecari::is_installed(&dir) {
+            eprintln!("Mecari 未導入のため省略: {}", dir.display());
+            return;
+        }
+        let engine = std::sync::Mutex::new(crate::tts::mecari::MecariEngine::new(dir));
+        let reading = to_normalized_mora_with("瘴石を拾った", Some(&engine));
+        assert!(!reading.contains('瘴'), "読みに漢字が残った: {reading}");
+        assert!(reading.ends_with("をひろった"), "Lindera の読みが変わった: {reading}");
+        let dict = vec![entry("", "瘴石")];
+        let out = apply_phonetic_dictionary_correction_with(
+            "しょういしを拾った",
+            &dict,
+            &[],
+            None,
+            Some(&engine),
+        );
+        assert_eq!(out, "瘴石を拾った");
+        // 使い終わったら外せる（待機時のメモリを 0 に戻す）
+        let mut e = engine.lock().unwrap();
+        assert!(e.is_loaded());
+        e.unload();
+        assert_eq!(e.memory_bytes(), 0);
     }
 
     #[test]
