@@ -636,6 +636,20 @@
             </div>
           </div>
 
+          <div class="card">
+            <h3>読み上げる時間帯</h3>
+            <label class="checkbox-row">
+              <input type="checkbox" id="chkTtsSchedule" />
+              <span>決めた時間帯だけ読み上げる（時間外に届いた DM は読み上げずにスキップ・デフォルト: OFF）</span>
+            </label>
+            <div class="form-grid" style="margin-top: 10px">
+              <label>時間帯（PC の時刻・カンマ区切りで複数可・日付またぎ可）
+                <input type="text" id="ttsScheduleRanges" class="input" placeholder="例: 09:00-12:00, 20:00-02:00" />
+              </label>
+            </div>
+            <p class="hint" id="ttsScheduleHint">開始の時刻は含み、終了の時刻は含みません。開始と終了が同じなら一日中です。</p>
+          </div>
+
           <div class="card" id="ttsDebugCard" style="display: none">
             <div class="row space-between">
               <h3>通知検知デバッグログ</h3>

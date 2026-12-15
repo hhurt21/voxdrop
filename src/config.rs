@@ -913,6 +913,8 @@ pub struct DiscordTtsConfig {
     pub echo_guard_tail_ms: u64,
     pub allow_senders: Vec<String>,
     pub block_senders: Vec<String>,
+    /// 決めた時間帯だけ読み上げる（既定: OFF）
+    pub read_schedule: crate::read_schedule::ReadScheduleConfig,
     pub debug_log_toasts: bool,
     /// Windows の Discord 通知を切っていても、UIA で未読・新着 DM を検知して読み上げる（デフォルト: true）
     pub read_without_windows_notifications: bool,
@@ -934,6 +936,7 @@ impl Default for DiscordTtsConfig {
             echo_guard_tail_ms: 400,
             allow_senders: Vec::new(),
             block_senders: Vec::new(),
+            read_schedule: crate::read_schedule::ReadScheduleConfig::default(),
             debug_log_toasts: false,
             read_without_windows_notifications: true,
             voicevox: VoicevoxConfig::default(),
