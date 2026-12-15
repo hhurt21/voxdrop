@@ -536,6 +536,8 @@ struct AppState {
     first_run_model_download: bool,
     /// Mecari（読み・アクセント予測）のファイルをダウンロード中か（v1.10.0）
     mecari_installing: bool,
+    /// DM 読み上げと共有する Mecari（v1.10.1: 音韻置換の読み補完にも使う。二重に読み込まない）
+    mecari_shared: Option<Arc<Mutex<tts::mecari::MecariEngine>>>,
     stats: stats::StatsStore,
     stats_path: PathBuf,
     bench_cases: Vec<stats::BenchmarkCase>,
@@ -609,6 +611,7 @@ impl AppState {
             calibration_wizard_active: false,
             first_run_model_download: false,
             mecari_installing: false,
+            mecari_shared: None,
             stats,
             stats_path,
             bench_cases,
@@ -2873,6 +2876,12 @@ fn handle_transcript(
     } else {
         state.config.discord_targets.clone()
     };
+    // v1.10.1: 音韻置換の読み補完（DM 読み上げと同じ Mecari を借りる）
+    let mecari_reading = if state.config.stt.accuracy.phonetic_mecari_reading {
+        state.mecari_shared.clone()
+    } else {
+        None
+    };
     let processed = processor::process_transcript_full_v18(
         raw,
         &eff_filter,
@@ -2889,6 +2898,9 @@ fn handle_transcript(
         } else {
             None
         },
+        mecari_reading
+            .as_deref()
+            .map(|m| m as &dyn processor::phonetic::ReadingCompleter),
     );
     let final_text = processed.text.clone();
 
@@ -3147,6 +3159,7 @@ fn main() -> wry::Result<()> {
     let tts_ctrl = TtsQueueController::spawn(state.config.discord_tts.clone(), move |status| {
         let _ = tts_proxy.send_event(UserEvent::TtsStatus(status));
     });
+    state.mecari_shared = Some(tts_ctrl.mecari_handle());
 
     let notif_proxy = proxy.clone();
     let notif_ctrl = NotificationController::spawn(state.config.discord_tts.clone(), move |ev| {
@@ -4590,6 +4603,7 @@ fn main() -> wry::Result<()> {
                     state.mecari_installing = false;
                     // 入れ直したファイルを次の読み上げで読み込み直す
                     tts_ctrl.unload_mecari();
+                    processor::reading_completion::clear_cache();
                     emit(
                         &webview,
                         &BackendEvent::Toast {
@@ -6264,6 +6278,11 @@ fn main() -> wry::Result<()> {
                         } else {
                             None
                         };
+                        let mecari_reading = if stt_cfg.accuracy.phonetic_mecari_reading {
+                            state.mecari_shared.clone()
+                        } else {
+                            None
+                        };
                         let tgt_label =
                             discord::target_display_label(state.config.discord_targets.active_target());
                         let game_name = state.active_profile().map(|p| p.name.clone());
@@ -6327,6 +6346,9 @@ fn main() -> wry::Result<()> {
                                         true,
                                         &spans,
                                         ngram.as_ref(),
+                                        mecari_reading.as_deref().map(|m| {
+                                            m as &dyn processor::phonetic::ReadingCompleter
+                                        }),
                                     );
                                     let non_llm_text = processed.text;
                                     let non_llm_ms = raw_ms + t2.elapsed().as_millis() as u64;

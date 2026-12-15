@@ -721,6 +721,10 @@ pub struct AccuracyPipelineConfig {
     pub auto_learn_respeak: bool,
     /// 形態素解析(lindera)による全漢字→読み完全音韻辞書置換 (非LLM #1)
     pub phonetic_dict_enabled: bool,
+    /// 音韻置換で Lindera が読めなかった漢字の読みを Mecari で補う（v1.10.1、デフォルト: false）。
+    /// Mecari は DM 読み上げと共有。未導入・失敗時は Lindera だけで置換する
+    #[serde(default)]
+    pub phonetic_mecari_reading: bool,
     /// 過去送信ログの個人N-gramリランキング (非LLM #4)
     pub personal_ngram_enabled: bool,
     /// 自分の声紋(話者照合)フィルタで他者・ゲーム音声を除外 (#8)
@@ -755,6 +759,7 @@ impl Default for AccuracyPipelineConfig {
             stutter_cleanup: true,
             auto_learn_respeak: true,
             phonetic_dict_enabled: true,
+            phonetic_mecari_reading: false,
             personal_ngram_enabled: true,
             speaker_verify_enabled: false,
             speaker_verify_threshold: 0.55,
@@ -1260,6 +1265,16 @@ mod tests {
         let json = serde_json::to_string_pretty(&cfg).expect("serialize");
         let parsed: AppConfig = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(cfg, parsed);
+    }
+
+    #[test]
+    fn old_config_without_phonetic_mecari_reading_stays_off() {
+        // v1.10.0 までの config.json には項目がない
+        let old = r#"{"stt": {"accuracy": {"phonetic_dict_enabled": true}}}"#;
+        let parsed: AppConfig = serde_json::from_str(old).expect("deserialize old");
+        assert!(!parsed.stt.accuracy.phonetic_mecari_reading);
+        assert!(parsed.stt.accuracy.phonetic_dict_enabled);
+        assert!(!AccuracyPipelineConfig::default().phonetic_mecari_reading);
     }
 
     #[test]
