@@ -2055,6 +2055,7 @@
   if ($("chkNcDereverb")) $("chkNcDereverb").addEventListener("change", saveNow);
   if ($("chkAecEnabled")) $("chkAecEnabled").addEventListener("change", saveNow);
   if ($("chkPhoneticDict")) $("chkPhoneticDict").addEventListener("change", saveNow);
+  if ($("chkPhoneticMecari")) $("chkPhoneticMecari").addEventListener("change", saveNow);
   if ($("chkPersonalNgram")) $("chkPersonalNgram").addEventListener("change", saveNow);
   if ($("chkSpeakerVerify")) $("chkSpeakerVerify").addEventListener("change", saveNow);
   if ($("speakerThreshold")) {
@@ -3319,6 +3320,14 @@
           ? `VOICEVOX に渡す読み: ${ev.kana}`
           : `Mecari では読めませんでした（通常の読み上げになります）: ${ev.message || ""}`;
         break;
+      case "HotkeyStatus": {
+        const el = $("hotkeyWarningHint");
+        if (el) {
+          const ws = ev.warnings || [];
+          el.textContent = ws.length ? "⚠ " + ws.join(" / ") : "";
+        }
+        break;
+      }
       case "DiagnosticsUpdated":
         diagnosticsItems = ev.items || [];
         renderDiagnostics(diagnosticsItems);

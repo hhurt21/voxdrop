@@ -165,9 +165,14 @@ impl HotkeyManager {
                             self.registered.push(hk);
                         }
                         Err(e) => {
+                            let detail = if e.to_string().to_ascii_lowercase().contains("already registered") {
+                                "他のアプリと競合中のため無効"
+                            } else {
+                                "登録できませんでした"
+                            };
                             warnings.push(format!(
-                                "ホットキー '{}' ({}) の登録に失敗: {}",
-                                trimmed, label, e
+                                "ホットキー '{}' ({}) は{}",
+                                trimmed, label, detail
                             ));
                         }
                     }

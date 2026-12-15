@@ -440,6 +440,9 @@ pub enum BackendEvent {
         kana: String,
         message: String,
     },
+    HotkeyStatus {
+        warnings: Vec<String>,
+    },
 }
 
 impl ClientCommand {

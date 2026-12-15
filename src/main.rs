@@ -4876,15 +4876,16 @@ fn main() -> wry::Result<()> {
                         if let Some(ref pending) = state.pending_confirm {
                             emit_all(&webview, &overlay_webview, &pending.prompt_event());
                         }
-                        for w in pending_boot_warnings.drain(..) {
-                            emit(
-                                &webview,
-                                &BackendEvent::Toast {
-                                    level: "error".into(),
-                                    message: w,
-                                },
-                            );
+                        let boot_hk_warnings: Vec<String> = pending_boot_warnings.drain(..).collect();
+                        for w in &boot_hk_warnings {
+                            eprintln!("[hotkey] {}", w);
                         }
+                        emit(
+                            &webview,
+                            &BackendEvent::HotkeyStatus {
+                                warnings: boot_hk_warnings,
+                            },
+                        );
                     }
                     ClientCommand::SaveConfig { config } => {
                         let stt_changed = state.config.stt.engine != config.stt.engine
@@ -5003,12 +5004,23 @@ fn main() -> wry::Result<()> {
                         if hotkeys_changed {
                             if let Some(ref mut mgr) = hotkey_mgr {
                                 let warns = mgr.reload(&state.config.hotkeys);
-                                for w in warns {
+                                emit(
+                                    &webview,
+                                    &BackendEvent::HotkeyStatus {
+                                        warnings: warns.clone(),
+                                    },
+                                );
+                                if let Some(first) = warns.first() {
+                                    let msg = if warns.len() > 1 {
+                                        format!("{}（ほか {} 件の競合があります）", first, warns.len() - 1)
+                                    } else {
+                                        first.clone()
+                                    };
                                     emit(
                                         &webview,
                                         &BackendEvent::Toast {
                                             level: "error".into(),
-                                            message: w,
+                                            message: msg,
                                         },
                                     );
                                 }

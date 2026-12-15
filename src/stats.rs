@@ -18,7 +18,7 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
 };
 
-pub const CURRENT_APP_TAG: &str = "v1.10.0";
+pub const CURRENT_APP_TAG: &str = "v1.10.1";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
