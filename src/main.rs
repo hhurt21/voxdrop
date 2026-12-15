@@ -18,6 +18,7 @@ mod hotkey;
 mod ipc;
 mod notification;
 mod processor;
+mod read_schedule;
 mod runtime;
 mod sound;
 mod stats;
@@ -4511,14 +4512,28 @@ fn main() -> wry::Result<()> {
                     speech_text,
                 } => {
                     state.last_dm_sender_info = Some((sender.clone(), Instant::now()));
-                    if !state.panic_mode {
+                    // 読み上げ時間帯の外なら読み上げずに捨てる（時間帯が始まってから読むことはしない）
+                    let in_read_window = {
+                        let (_, _, st) = current_local_time_raw();
+                        state
+                            .config
+                            .discord_tts
+                            .read_schedule
+                            .allows_at(st.hour as u8, st.minute as u8)
+                    };
+                    if !state.panic_mode && in_read_window {
                         tts_ctrl.enqueue(speech_text, false);
                     }
                     if state.config.discord_tts.debug_log_toasts && !state.panic_mode {
+                        let tag = if in_read_window {
+                            "読み上げキュー追加"
+                        } else {
+                            "読み上げ時間外のためスキップ"
+                        };
                         emit(
                             &webview,
                             &BackendEvent::ToastDebugLog {
-                                text: format!("[読み上げキュー追加] {}: {}", sender, body),
+                                text: format!("[{}] {}: {}", tag, sender, body),
                             },
                         );
                     }
