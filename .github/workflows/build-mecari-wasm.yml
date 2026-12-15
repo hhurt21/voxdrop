@@ -114,7 +114,11 @@ jobs:
           curl -sSL -o mecari_prons_pitch.bin.xz "${MODEL_URL}"
           cd tools/mecari-wasm/bench
           CARGO_BUILD_JOBS=2 cargo test --release
+          echo "== as shipped (opt-level z) =="
           CARGO_BUILD_JOBS=2 cargo run --release -- \
+            ../../../out/mecari_standalone.wasm ../../../mecari_prons_pitch.bin.xz
+          echo "== for comparison (opt-level 3) =="
+          CARGO_BUILD_JOBS=2 cargo run --profile o3 -- \
             ../../../out/mecari_standalone.wasm ../../../mecari_prons_pitch.bin.xz
 
       - name: SHA256SUMS

@@ -12,12 +12,19 @@ name = "mecari-bench"
 path = "src/main.rs"
 
 [dependencies]
-wasmi = "2"
+wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 lzma-rs = "0.3"
 
+# Same as VoxDrop's release profile, so the timing matches the shipped .exe.
 [profile.release]
-opt-level = 3
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
+panic = "abort"
+
+# For comparison: what the interpreter costs if wasmi alone were built with -O3.
+[profile.o3]
+inherits = "release"
+opt-level = 3
 
 [workspace]

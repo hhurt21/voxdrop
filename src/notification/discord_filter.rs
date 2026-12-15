@@ -237,6 +237,90 @@ pub fn sanitize_message_for_tts(raw: &str, url_replacement: &str, max_chars: usi
     }
 }
 
+/// Discord でよく使う略語を読みやすい形に直す（v1.10.0）。
+/// - 半角・全角の w の連続（「www」「草w」）→「わら」
+/// - 単語として独立した gg / afk / vc / fps / ult / glhf → 読み
+/// - 「ーーー」「！！！」「？？？」「〜〜〜」などの連続 → 1 文字
+/// 単語の判定は英数字の並びごとに行うので、「fpsgame」や「vcr」は変えない。
+pub fn normalize_discord_slang(text: &str) -> String {
+    fn is_ascii_word(c: char) -> bool {
+        c.is_ascii_alphanumeric()
+    }
+    fn is_w(c: char) -> bool {
+        matches!(c, 'w' | 'W' | 'ｗ' | 'Ｗ')
+    }
+    fn slang_reading(word: &str) -> Option<&'static str> {
+        match word.to_ascii_lowercase().as_str() {
+            "gg" => Some("じーじー"),
+            "afk" => Some("離席"),
+            "vc" => Some("ぶいしー"),
+            "fps" => Some("えふぴーえす"),
+            "ult" => Some("ウルト"),
+            "glhf" => Some("ぐっどらっく"),
+            _ => None,
+        }
+    }
+    fn collapses(c: char) -> bool {
+        matches!(c, 'ー' | '～' | '〜' | '！' | '？' | '!' | '?' | '。' | '、' | '…')
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let prev = if i > 0 { Some(chars[i - 1]) } else { None };
+
+        // 全角ｗの連続（前後に英字が無い場合）
+        if (c == 'ｗ' || c == 'Ｗ') && prev.map_or(true, |p| !is_ascii_word(p)) {
+            let mut j = i;
+            while j < chars.len() && is_w(chars[j]) {
+                j += 1;
+            }
+            let next_is_word = chars.get(j).map_or(false, |n| is_ascii_word(*n));
+            if !next_is_word {
+                out.push_str("わら");
+                i = j;
+                continue;
+            }
+        }
+
+        if is_ascii_word(c) {
+            let mut j = i;
+            while j < chars.len() && is_ascii_word(chars[j]) {
+                j += 1;
+            }
+            let word: String = chars[i..j].iter().collect();
+            let all_w = word.chars().all(is_w);
+            // w だけの並び: 2 文字以上、または日本語などの直後の 1 文字（「草w」）
+            let after_non_ascii = prev.map_or(false, |p| !p.is_ascii());
+            if all_w && (word.chars().count() >= 2 || after_non_ascii) {
+                out.push_str("わら");
+            } else if let Some(reading) = slang_reading(&word) {
+                out.push_str(reading);
+            } else {
+                out.push_str(&word);
+            }
+            i = j;
+            continue;
+        }
+
+        if collapses(c) {
+            let mut j = i;
+            while j < chars.len() && chars[j] == c {
+                j += 1;
+            }
+            out.push(c);
+            i = j;
+            continue;
+        }
+
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 pub fn sender_permitted(sender: &str, cfg: &DiscordTtsConfig) -> bool {
     if !cfg.allow_senders.is_empty() && !sender_matches_list(sender, &cfg.allow_senders) {
         return false;
@@ -248,6 +332,13 @@ pub fn sender_permitted(sender: &str, cfg: &DiscordTtsConfig) -> bool {
 }
 
 pub fn format_speech_text(sender: &str, sanitized_body: &str, cfg: &DiscordTtsConfig) -> String {
+    let normalized;
+    let sanitized_body = if cfg.slang_normalize {
+        normalized = normalize_discord_slang(sanitized_body);
+        normalized.as_str()
+    } else {
+        sanitized_body
+    };
     if cfg.read_sender_name {
         let tpl = if cfg.template.trim().is_empty() {
             "{sender}さんから。{message}"
@@ -365,17 +456,7 @@ pub fn filter_and_format_toast_at(
         return None;
     }
 
-    let speech_text = if cfg.read_sender_name {
-        let tpl = if cfg.template.trim().is_empty() {
-            "{sender}さんから。{message}"
-        } else {
-            cfg.template.as_str()
-        };
-        tpl.replace("{sender}", &sender)
-            .replace("{message}", &sanitized_body)
-    } else {
-        sanitized_body.clone()
-    };
+    let speech_text = format_speech_text(&sender, &sanitized_body, cfg);
 
     Some(ParsedDiscordNotification {
         sender,
@@ -389,6 +470,41 @@ pub fn filter_and_format_toast_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalizes_discord_slang() {
+        assert_eq!(normalize_discord_slang("それなwww"), "それなわら");
+        assert_eq!(normalize_discord_slang("草w"), "草わら");
+        assert_eq!(normalize_discord_slang("ｗｗｗ"), "わら");
+        assert_eq!(normalize_discord_slang("gg!"), "じーじー!");
+        assert_eq!(normalize_discord_slang("GG また今度"), "じーじー また今度");
+        assert_eq!(normalize_discord_slang("ちょっとafk"), "ちょっと離席");
+        assert_eq!(normalize_discord_slang("VC入れる？"), "ぶいしー入れる？");
+        assert_eq!(normalize_discord_slang("fps落ちる"), "えふぴーえす落ちる");
+        assert_eq!(normalize_discord_slang("ult溜まった"), "ウルト溜まった");
+        assert_eq!(normalize_discord_slang("glhf"), "ぐっどらっく");
+        assert_eq!(normalize_discord_slang("すごーーーい！！！"), "すごーい！");
+        assert_eq!(normalize_discord_slang("まじ？？？"), "まじ？");
+        // 単語の一部や無関係な語は変えない
+        assert_eq!(normalize_discord_slang("fpsgame vcr wow"), "fpsgame vcr wow");
+        assert_eq!(normalize_discord_slang("w"), "w");
+    }
+
+    #[test]
+    fn speech_text_applies_slang_only_when_enabled() {
+        let mut cfg = DiscordTtsConfig::default();
+        assert!(cfg.slang_normalize);
+        assert_eq!(
+            format_speech_text("Taro", "ggwww", &cfg),
+            "Taroさんから。ggwww"
+        );
+        assert_eq!(
+            format_speech_text("Taro", "gg www", &cfg),
+            "Taroさんから。じーじー わら"
+        );
+        cfg.slang_normalize = false;
+        assert_eq!(format_speech_text("Taro", "gg www", &cfg), "Taroさんから。gg www");
+    }
 
     #[test]
     fn strips_discord_bidi_isolates_so_badge_and_toast_match() {

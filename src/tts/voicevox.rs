@@ -412,6 +412,26 @@ impl VoicevoxClient {
     }
 }
 
+/// `/accent_phrases` の結果から `/synthesis` に渡す AudioQuery を組み立てる。
+/// 値は VOICEVOX の既定値で、話速などはこのあと `apply_voicevox_params` で上書きする。
+pub fn build_audio_query_from_accent_phrases(
+    accent_phrases: serde_json::Value,
+    kana: &str,
+) -> serde_json::Value {
+    json!({
+        "accent_phrases": accent_phrases,
+        "speedScale": 1.0,
+        "pitchScale": 0.0,
+        "intonationScale": 1.0,
+        "volumeScale": 1.0,
+        "prePhonemeLength": 0.1,
+        "postPhonemeLength": 0.1,
+        "outputSamplingRate": 24000,
+        "outputStereo": false,
+        "kana": kana
+    })
+}
+
 fn winhttp_request_with_retry(
     base: &ParsedBaseUrl,
     method: &str,
@@ -426,6 +446,76 @@ fn winhttp_request_with_retry(
             std::thread::sleep(std::time::Duration::from_millis(350));
             winhttp_bytes_request(base, method, path_and_query, content_type, body, timeout_ms)
         }
+    }
+}
+
+impl VoicevoxClient {
+    /// Mecari で作ったカナ（AquesTalk 風記法）で合成する。
+    /// `/accent_phrases?is_kana=true` → AudioQuery を組み立て → `/synthesis`。
+    /// 話者 ID の取り違えなどはここでは扱わず、失敗したら呼び出し側が通常経路に戻す。
+    pub fn synthesize_wav_from_kana(&self, kana: &str, cfg: &VoicevoxConfig) -> Result<Vec<u8>, String> {
+        let kana = kana.trim();
+        if kana.is_empty() {
+            return Err("カナが空です".into());
+        }
+        let base = parse_base_url(&cfg.base_url)?;
+        let path = format!(
+            "/accent_phrases?text={}&speaker={}&is_kana=true",
+            percent_encode_utf8(kana),
+            cfg.speaker_id
+        );
+        let (status, bytes) =
+            winhttp_request_with_retry(&base, "POST", &path, None, Some(b""), 10_000)?;
+        if !(200..300).contains(&status) {
+            let detail = String::from_utf8_lossy(&bytes);
+            let detail: String = detail.chars().take(160).collect();
+            return Err(format!(
+                "VOICEVOX /accent_phrases (is_kana) が HTTP {} を返しました: {}",
+                status, detail
+            ));
+        }
+        let phrases: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("accent_phrases JSON の解析に失敗しました: {}", e))?;
+        if !phrases.as_array().map_or(false, |a| !a.is_empty()) {
+            return Err("accent_phrases が空でした".into());
+        }
+        let mut query = build_audio_query_from_accent_phrases(phrases, kana);
+        apply_voicevox_params(&mut query, cfg);
+        let body = serde_json::to_vec(&query)
+            .map_err(|e| format!("AudioQuery JSON のシリアライズに失敗しました: {}", e))?;
+        let synth_path = format!("/synthesis?speaker={}", cfg.speaker_id);
+        let (s_status, wav_bytes) = winhttp_request_with_retry(
+            &base,
+            "POST",
+            &synth_path,
+            Some("application/json; charset=utf-8"),
+            Some(&body),
+            30_000,
+        )?;
+        if !(200..300).contains(&s_status) {
+            return Err(format!("VOICEVOX /synthesis が HTTP {} を返しました", s_status));
+        }
+        if wav_bytes.len() < 44 {
+            return Err("VOICEVOX から有効な WAV データが返されませんでした".into());
+        }
+        Ok(wav_bytes)
+    }
+
+    /// カナがあればまずカナで合成し、どこかで失敗したら元の文章で通常の
+    /// `/audio_query` 経路に戻す。戻り値の bool はカナ経路で合成できたかどうか。
+    pub fn synthesize_with_optional_kana(
+        &self,
+        text: &str,
+        kana: Option<&str>,
+        cfg: &VoicevoxConfig,
+    ) -> Result<(Vec<u8>, bool), String> {
+        if let Some(kana) = kana {
+            match self.synthesize_wav_from_kana(kana, cfg) {
+                Ok(wav) => return Ok((wav, true)),
+                Err(err) => eprintln!("[voxdrop mecari] カナ経路を使わずに読み上げます: {}", err),
+            }
+        }
+        self.synthesize_wav(text, cfg).map(|wav| (wav, false))
     }
 }
 
@@ -486,6 +576,24 @@ mod tests {
         assert!((q["pitchScale"].as_f64().unwrap() - 0.05).abs() < 1e-5);
         assert!((q["intonationScale"].as_f64().unwrap() - 1.2).abs() < 1e-5);
         assert!((q["volumeScale"].as_f64().unwrap() - 0.8).abs() < 1e-5);
+    }
+
+    #[test]
+    fn builds_audio_query_from_accent_phrases_with_user_params() {
+        let phrases = serde_json::json!([{ "moras": [], "accent": 1, "pause_mora": null, "is_interrogative": false }]);
+        let mut q = build_audio_query_from_accent_phrases(phrases, "ハ'シ");
+        let cfg = VoicevoxConfig {
+            speed_scale: 3.0,
+            pitch_scale: 0.05,
+            ..VoicevoxConfig::default()
+        };
+        apply_voicevox_params(&mut q, &cfg);
+        assert_eq!(q["kana"], "ハ'シ");
+        assert_eq!(q["accent_phrases"][0]["accent"], 1);
+        assert_eq!(q["speedScale"].as_f64().unwrap(), 2.0);
+        assert!((q["pitchScale"].as_f64().unwrap() - 0.05).abs() < 1e-6);
+        assert_eq!(q["outputSamplingRate"], 24000);
+        assert_eq!(q["outputStereo"], false);
     }
 
     #[test]
