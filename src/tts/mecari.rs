@@ -299,6 +299,26 @@ fn write_u64(caller: &mut Caller<'_, HostState>, ptr: i32, v: u64) -> bool {
     }
 }
 
+/// WASI functions `define_wasi` provides. `Linker::get` does not see host
+/// functions added with `func_wrap`, so the stub pass checks this list instead.
+const WASI_DEFINED: &[&str] = &[
+    "fd_write",
+    "proc_exit",
+    "clock_time_get",
+    "clock_res_get",
+    "environ_sizes_get",
+    "args_sizes_get",
+    "environ_get",
+    "args_get",
+    "random_get",
+    "sched_yield",
+    "fd_close",
+    "fd_fdstat_get",
+    "fd_prestat_get",
+    "fd_seek",
+    "fd_read",
+];
+
 fn define_wasi(linker: &mut Linker<HostState>) -> Result<(), String> {
     let err = |e: wasmi::errors::LinkerError| format!("WASI の登録に失敗しました: {e}");
 
@@ -465,7 +485,7 @@ fn define_missing_import_stubs(
     module: &Module,
 ) -> Result<(), String> {
     for import in module.imports() {
-        if linker.get(&mut *store, import.module(), import.name()).is_some() {
+        if import.module() == WASI && WASI_DEFINED.contains(&import.name()) {
             continue;
         }
         let Some(ty) = import.ty().func().cloned() else {
@@ -608,6 +628,15 @@ impl MecariEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wasi_defined_list_matches_define_wasi() {
+        let src = include_str!("mecari.rs");
+        let body = &src[src.find("fn define_wasi(").unwrap()..src.find("fn define_missing_import_stubs(").unwrap()];
+        for name in WASI_DEFINED {
+            assert!(body.contains(&format!("\"{name}\"")), "{name} not defined in define_wasi");
+        }
+    }
 
     #[test]
     fn parses_prediction_lines() {

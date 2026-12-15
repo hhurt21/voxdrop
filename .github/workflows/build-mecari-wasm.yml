@@ -74,7 +74,8 @@ jobs:
           git -C mecari log -1 --format='mecari %H %cd'
 
       - name: Restore Bazel cache
-        uses: actions/cache@v4
+        id: bazel-cache
+        uses: actions/cache/restore@v4
         with:
           # Only the action and download caches; the output base is large and rebuilt cheaply from these.
           path: |
@@ -102,6 +103,17 @@ jobs:
           python3 tools/mecari-wasm/collect_notices.py "${bazel_out}/external" mecari out/THIRD_PARTY_NOTICES.txt
           head -c 600 out/THIRD_PARTY_NOTICES.txt; echo
           df -h
+
+      # Saved right after the build, so a later failing step still keeps the
+      # ~3,500 compiled actions for the next run.
+      - name: Save Bazel cache
+        if: always() && steps.bazel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bazel-cache/disk
+            bazel-cache/repo
+          key: mecari-wasm-${{ env.MECARI_REF }}-${{ hashFiles('tools/mecari-wasm/BUILD.bazel', 'tools/mecari-wasm/mecari_c_api.cc') }}
 
       - name: Check imports (no JS glue)
         run: |
@@ -135,7 +147,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload build (pull requests only)
-        if: github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request' && hashFiles('out/mecari_standalone.wasm') != ''
         uses: actions/upload-artifact@v4
         with:
           name: mecari-standalone-wasm
