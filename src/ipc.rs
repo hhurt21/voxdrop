@@ -158,6 +158,13 @@ pub enum ClientCommand {
     VoicevoxDetectPath,
     #[serde(alias = "tts_stop")]
     TtsStop,
+    // v1.10.0 Mecari reading / accent prediction
+    #[serde(alias = "mecari_get_status")]
+    MecariGetStatus,
+    #[serde(alias = "mecari_install")]
+    MecariInstall,
+    #[serde(alias = "mecari_preview")]
+    MecariPreview { text: String },
 }
 
 /// Events pushed from Rust to WebView JS (`window.onBackendEvent(...)`).
@@ -411,6 +418,27 @@ pub enum BackendEvent {
     },
     ToastDebugLog {
         text: String,
+    },
+    MecariStatus {
+        installed: bool,
+        loaded: bool,
+        installing: bool,
+        memory_mb: f32,
+        dir: String,
+    },
+    MecariInstallProgress {
+        progress: u8,
+        message: String,
+        done: bool,
+        ok: bool,
+    },
+    MecariPreview {
+        ok: bool,
+        /// Text after Discord slang normalization (what is sent to Mecari).
+        text: String,
+        /// AquesTalk-style kana passed to VOICEVOX (empty on failure).
+        kana: String,
+        message: String,
     },
 }
 

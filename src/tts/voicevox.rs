@@ -515,7 +515,7 @@ impl VoicevoxClient {
                 Err(err) => eprintln!("[voxdrop mecari] カナ経路を使わずに読み上げます: {}", err),
             }
         }
-        self.synthesize_wav(text, cfg).map(|wav| (wav, false))
+        TtsEngine::synthesize(self, text, cfg).map(|wav| (wav, false))
     }
 }
 
