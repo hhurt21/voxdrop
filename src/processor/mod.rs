@@ -3,6 +3,7 @@ pub mod filter;
 pub mod japanese_fix;
 pub mod ngram;
 pub mod phonetic;
+pub mod reading_completion;
 
 use crate::config::{
     DiscordTargetsConfig, EmojiAlias, SnippetMacro, TextFilterConfig, VoiceCommandsConfig,
@@ -44,6 +45,7 @@ pub fn process_transcript_full(
         true,
         &[],
         None,
+        None,
     )
 }
 
@@ -60,6 +62,8 @@ pub fn process_transcript_full_v18(
     phonetic_dict_enabled: bool,
     low_conf_spans: &[(usize, usize)],
     ngram: Option<&ngram::PersonalNgramModel>,
+    // v1.10.1: Lindera が読めなかった漢字の読みを補う（Mecari）。None なら Lindera だけ
+    reading_completer: Option<&dyn phonetic::ReadingCompleter>,
 ) -> ProcessedUtterance {
     let mut base = if stutter_cleanup {
         filter::cleanup_stutter(raw)
@@ -68,11 +72,12 @@ pub fn process_transcript_full_v18(
     };
     base = japanese_fix::normalize_japanese_transcript(&base);
     if phonetic_dict_enabled && !filter_cfg.dictionary.is_empty() {
-        base = phonetic::apply_phonetic_dictionary_correction(
+        base = phonetic::apply_phonetic_dictionary_correction_with(
             &base,
             &filter_cfg.dictionary,
             low_conf_spans,
             ngram,
+            reading_completer,
         );
     }
     let normalized = filter::apply_fillers_and_dictionary(&base, filter_cfg);

@@ -219,10 +219,19 @@
     btn.disabled = !!ev.installing;
     btn.style.display = ev.installed && !ev.installing ? "none" : "";
     $("btnMecariPreview").disabled = !ev.installed;
+    // v1.10.1: 辞書・整形タブの読み補完の案内
+    const note = $("phoneticMecariNote");
+    if (note) {
+      note.textContent = ev.installing
+        ? "Mecari をダウンロード中です。終わると読み補完に使えます。"
+        : ev.installed
+        ? ""
+        : "Mecari が未導入です。「DM読み上げ」タブの「Mecari を導入」から入れると使えます（未導入のあいだは今までどおり形態素解析だけで置換します）。";
+    }
   }
 
   function switchTab(tabName) {
-    if (tabName === "dm-tts") send({ type: "MecariGetStatus" });
+    if (tabName === "dm-tts" || tabName === "dictionary") send({ type: "MecariGetStatus" });
     document.querySelectorAll(".nav-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tabName);
     });
@@ -873,6 +882,7 @@
     $("chkStreamingPreview").checked = acc.streaming_preview_enabled !== false;
     $("streamingIntervalMs").value = acc.streaming_interval_ms != null ? acc.streaming_interval_ms : 1700;
     if ($("chkPhoneticDict")) $("chkPhoneticDict").checked = acc.phonetic_dict_enabled !== false;
+    if ($("chkPhoneticMecari")) $("chkPhoneticMecari").checked = !!acc.phonetic_mecari_reading;
     if ($("chkPersonalNgram")) $("chkPersonalNgram").checked = acc.personal_ngram_enabled !== false;
     if ($("chkSpeakerVerify")) $("chkSpeakerVerify").checked = !!acc.speaker_verify_enabled;
     if ($("speakerThreshold")) {
@@ -1274,6 +1284,7 @@
           stutter_cleanup: $("chkStutterCleanup").checked,
           auto_learn_respeak: $("chkAutoLearnRespeak").checked,
           phonetic_dict_enabled: $("chkPhoneticDict") ? $("chkPhoneticDict").checked : true,
+          phonetic_mecari_reading: $("chkPhoneticMecari") ? $("chkPhoneticMecari").checked : false,
           personal_ngram_enabled: $("chkPersonalNgram") ? $("chkPersonalNgram").checked : true,
           speaker_verify_enabled: $("chkSpeakerVerify") ? $("chkSpeakerVerify").checked : false,
           speaker_verify_threshold: $("speakerThreshold") ? parseFloat($("speakerThreshold").value) || 0.55 : 0.55,

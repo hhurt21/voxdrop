@@ -15,6 +15,7 @@
 - **CUDA 不要のマルチGPU加速**: AMD Radeon / NVIDIA GeForce / Intel Arc / 内蔵GPU では **Vulkan (`whisper.cpp` / `llama-server`)** および **DirectML (`sherpa-onnx` Qwen3-ASR / DPDFNet / GTCRN / 3D-Speaker)** で高速推論し、非対応環境でも **CPU (AVX2/SSE)** へ自動フォールバックします。
 - **v1.8.0 非LLM 高精度パイプライン**:
   - **形態素解析 (`Lindera` IPADIC) × 非LLM音韻辞書自動置換**: 辞書登録語句と入力文を全ひらがなモーラへ展開し、同音異字（例：`気象獣` → `輝晶獣`、3モーラ以上）を **ローカルLLMなし・数ms** で自動補正します。
+  - **Mecari 読み補完（v1.10.1・既定 OFF）**: 形態素解析で読めなかった漢字だけ、DM 読み上げと共有の Mecari で読みを補ってから音韻置換します（追加ダウンロードなし、使わないあいだはメモリから外します。未導入なら今までどおり）。「辞書・整形」タブで切り替えます。
   - **低信頼度トークン確率抽出 (`[?語句]`) & 形態素ROVER合議**: Whisper のトークン確信度を抽出し、2パス/2エンジン合議および LLM へ不安定箇所をピンポイント伝達します。
   - **個人会話 N-gram LM & 30秒短期文脈引き継ぎ**: 送信確定語彙をローカル `personal_ngram.json`（最大20,000語 LRU）に学習してリランキングに活用し、直近30秒の固有名詞を `initial_prompt` へ注入します（Discord宛先切替時に自動クリア）。
 - **2系統 AI ノイズ抑制 + WASAPI AEC + 箱鳴り低減 + WSOLA**:
