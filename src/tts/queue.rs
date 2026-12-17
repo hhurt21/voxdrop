@@ -125,6 +125,7 @@ impl TtsQueueController {
                         }
                     }
                     if guard.shutdown {
+                        set_tts_playing(false);
                         break;
                     }
                     let job = guard.jobs.pop_front().unwrap();
@@ -174,6 +175,7 @@ impl TtsQueueController {
                         match retried {
                             Ok(bytes) => bytes,
                             Err(err) => {
+                                set_tts_playing(false);
                                 eprintln!("[voxdrop tts warning] {}", err);
                                 status_cb(TtsStatusUpdate {
                                     connected: false,
@@ -189,6 +191,7 @@ impl TtsQueueController {
                 };
 
                 if stop_bg.load(Ordering::SeqCst) {
+                    set_tts_playing(false);
                     continue;
                 }
 
@@ -197,6 +200,7 @@ impl TtsQueueController {
                     match OutputStream::try_default() {
                         Ok(pair) => audio_out = Some(pair),
                         Err(err) => {
+                            set_tts_playing(false);
                             let msg = format!("オーディオ出力デバイスの初期化に失敗しました: {}", err);
                             eprintln!("[voxdrop tts audio error] {}", msg);
                             status_cb(TtsStatusUpdate {
@@ -323,8 +327,8 @@ impl TtsQueueController {
         }
         let (lock, cvar) = &*self.shared;
         if let Ok(mut guard) = lock.lock() {
-            if guard.jobs.is_empty() {
-                self.stop_flag.store(false, Ordering::SeqCst);
+            if guard.shutdown {
+                return;
             }
             let max_q = guard.config.max_queue_size.clamp(1, 50);
             while guard.jobs.len() >= max_q {

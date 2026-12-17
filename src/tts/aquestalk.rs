@@ -158,8 +158,40 @@ fn vowel_of(mora: &str) -> Option<char> {
     Some(v)
 }
 
+fn is_valid_compound_mora(prev: char, small: char) -> bool {
+    match small {
+        'ャ' | 'ョ' => matches!(
+            prev,
+            'キ' | 'ギ' | 'シ' | 'ジ' | 'チ' | 'ニ' | 'ヒ' | 'ビ' | 'ピ' | 'ミ' | 'リ' | 'ヴ'
+        ),
+        'ュ' => matches!(
+            prev,
+            'キ' | 'ギ'
+                | 'シ'
+                | 'ジ'
+                | 'チ'
+                | 'テ'
+                | 'デ'
+                | 'ニ'
+                | 'ヒ'
+                | 'ビ'
+                | 'ピ'
+                | 'フ'
+                | 'ミ'
+                | 'リ'
+                | 'ヴ'
+        ),
+        'ァ' => matches!(prev, 'ツ' | 'フ' | 'ヴ'),
+        'ィ' => matches!(prev, 'ウ' | 'ツ' | 'テ' | 'デ' | 'フ' | 'ヴ'),
+        'ゥ' => matches!(prev, 'ト' | 'ド'),
+        'ェ' => matches!(prev, 'ウ' | 'シ' | 'ジ' | 'チ' | 'ツ' | 'フ' | 'ヴ'),
+        'ォ' => matches!(prev, 'ウ' | 'ツ' | 'フ' | 'ヴ'),
+        _ => false,
+    }
+}
+
 fn is_plain_kana(c: char) -> bool {
-    matches!(c, 'ア'..='ヴ') && !matches!(c, 'ヵ' | 'ヶ')
+    matches!(c, 'ア'..='ヴ') && !matches!(c, 'ヵ' | 'ヶ' | 'ヰ' | 'ヱ')
 }
 
 /// Splits a hiragana/katakana pronunciation into VOICEVOX-safe katakana moras.
@@ -177,23 +209,35 @@ pub fn split_moras(pron: &str) -> Result<Vec<String>, String> {
             }
             'ヵ' => moras.push("カ".into()),
             'ヶ' => moras.push("ケ".into()),
+            'ヰ' => moras.push("イ".into()),
+            'ヱ' => moras.push("エ".into()),
             c if is_small_glide(c) => {
                 let attach = moras
                     .last()
-                    .map(|m| {
-                        let last = m.chars().last().unwrap_or('ッ');
-                        m.chars().count() == 1 && !matches!(last, 'ッ' | 'ン') && vowel_of(m).is_some()
+                    .and_then(|m| {
+                        let mut ch = m.chars();
+                        let first = ch.next()?;
+                        if ch.next().is_none() {
+                            Some(is_valid_compound_mora(first, c))
+                        } else {
+                            None
+                        }
                     })
                     .unwrap_or(false);
                 if attach {
                     moras.last_mut().expect("checked").push(c);
                 } else {
-                    // A lone small kana is pronounced as its full-size vowel.
+                    // Unsupported/lone small kana falls back to a valid full-size VOICEVOX mora.
                     let full = match c {
-                        'ァ' | 'ャ' | 'ヮ' => 'ア',
+                        'ァ' => 'ア',
                         'ィ' => 'イ',
-                        'ゥ' | 'ュ' => 'ウ',
+                        'ゥ' => 'ウ',
                         'ェ' => 'エ',
+                        'ォ' => 'オ',
+                        'ャ' => 'ヤ',
+                        'ュ' => 'ユ',
+                        'ョ' => 'ヨ',
+                        'ヮ' => 'ワ',
                         _ => 'オ',
                     };
                     moras.push(full.to_string());

@@ -33,19 +33,17 @@ impl LoopbackRefBuffer {
         if len == 0 {
             return vec![0.0; count];
         }
-        let take = count.min(len);
+        if len > count {
+            // Drop oldest backlog so we stay phase-aligned with the newest speaker output
+            self.samples_16k.drain(..(len - count));
+        }
+        let take = self.samples_16k.len().min(count);
         let mut out = Vec::with_capacity(count);
-        for _ in 0..(count - take) {
-            out.push(0.0);
-        }
-        let start = len - take;
-        for i in start..len {
-            out.push(self.samples_16k[i]);
-        }
-        // Keep a tiny tail overlap, drain consumed samples so we stay synced
-        let drain_n = take.saturating_sub(0);
-        for _ in 0..drain_n {
-            let _ = self.samples_16k.pop_front();
+        out.resize(count - take, 0.0);
+        for _ in 0..take {
+            if let Some(s) = self.samples_16k.pop_front() {
+                out.push(s);
+            }
         }
         out
     }
