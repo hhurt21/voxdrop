@@ -1,10 +1,10 @@
 use crate::config::SoundConfig;
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SOUND_SEND: &[u8] = include_bytes!("../assets/sounds/send.wav");
 const SOUND_CANCEL: &[u8] = include_bytes!("../assets/sounds/cancel.wav");
@@ -56,13 +56,26 @@ impl SoundPlayer {
         let (tx, rx) = mpsc::channel::<PlayRequest>();
         thread::spawn(move || {
             let mut output: Option<(OutputStream, rodio::OutputStreamHandle)> = None;
-            while let Ok(req) = rx.recv() {
+            loop {
+                let req = match rx.recv_timeout(Duration::from_secs(10)) {
+                    Ok(r) => r,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // Drop idle stream so device switches / sleeping headsets never stick.
+                        output = None;
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
                 if output.is_none() {
                     if let Ok(pair) = OutputStream::try_default() {
                         output = Some(pair);
                     }
                 }
-                if let Some((_, ref handle)) = output {
+                let try_play = |out: &Option<(OutputStream, rodio::OutputStreamHandle)>,
+                                req: &PlayRequest| -> bool {
+                    let Some((_, ref handle)) = out else {
+                        return false;
+                    };
                     match req {
                         PlayRequest::Builtin { kind, volume } => {
                             let (bytes, speed) = kind.wav_bytes_and_speed();
@@ -73,18 +86,29 @@ impl SoundPlayer {
                                 sink.set_speed(speed);
                                 sink.append(source);
                                 sink.detach();
+                                true
+                            } else {
+                                false
                             }
                         }
                         PlayRequest::RawWav { wav_bytes, volume } => {
-                            if let (Ok(sink), Ok(source)) =
-                                (Sink::try_new(handle), Decoder::new(Cursor::new(wav_bytes)))
-                            {
+                            if let (Ok(sink), Ok(source)) = (
+                                Sink::try_new(handle),
+                                Decoder::new(Cursor::new(wav_bytes.clone())),
+                            ) {
                                 sink.set_volume(volume.clamp(0.0, 1.5));
                                 sink.append(source);
                                 sink.detach();
+                                true
+                            } else {
+                                false
                             }
                         }
                     }
+                };
+                if !try_play(&output, &req) {
+                    output = OutputStream::try_default().ok();
+                    let _ = try_play(&output, &req);
                 }
             }
         });
@@ -123,14 +147,24 @@ pub fn play_wav_bytes_blocking(
     }
     let sink = Sink::try_new(handle)
         .map_err(|e| format!("オーディオ出力 Sink の作成に失敗しました: {}", e))?;
+    let approx_secs = (wav_bytes.len() as f64 / 32_000.0).clamp(2.0, 180.0);
     let source = Decoder::new(Cursor::new(wav_bytes))
         .map_err(|e| format!("WAV データのデコードに失敗しました: {}", e))?;
+    let max_wait = source
+        .total_duration()
+        .unwrap_or_else(|| Duration::from_secs_f64(approx_secs))
+        + Duration::from_secs(5);
     sink.set_volume(volume.clamp(0.0, 2.0));
     sink.append(source);
+    let started = Instant::now();
     while !sink.empty() {
         if stop_flag.load(Ordering::SeqCst) {
             sink.stop();
             break;
+        }
+        if started.elapsed() > max_wait {
+            sink.stop();
+            return Err("オーディオ再生がタイムアウトしました（出力デバイス切断の可能性）".into());
         }
         thread::sleep(Duration::from_millis(25));
     }

@@ -189,8 +189,11 @@ fn reading_for_span(
 }
 
 /// 同じ語（辞書の登録語など）を何度も Mecari に聞かないための覚え書き。
-fn cache() -> &'static Mutex<HashMap<String, Option<String>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+/// 形態素ごとの表層列をキーにして、形態素ごとの読み列をそのまま保持する。
+type ReadingCache = HashMap<Vec<String>, Option<Vec<String>>>;
+
+fn cache() -> &'static Mutex<ReadingCache> {
+    static CACHE: OnceLock<Mutex<ReadingCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 const CACHE_MAX: usize = 4096;
@@ -266,16 +269,22 @@ pub fn complete_unresolved_readings(
     // 覚え書きにあるかたまりはそのまま使う
     let mut pending: Vec<(usize, usize)> = Vec::new();
     for &(a, b) in &runs {
-        let key = &text[tokens[a].byte_start..tokens[b - 1].byte_end];
+        let key: Vec<String> = (a..b)
+            .map(|k| text[tokens[k].byte_start..tokens[k].byte_end].to_string())
+            .collect();
         let hit = if completer.use_cache() {
-            cache().lock().ok().and_then(|c| c.get(key).cloned())
+            cache().lock().ok().and_then(|c| c.get(&key).cloned())
         } else {
             None
         };
         match hit {
-            Some(Some(reading)) => assign_run(tokens, a, b, &reading, None),
+            Some(Some(per_tok)) if per_tok.len() == b - a => {
+                for (k, r) in (a..b).zip(per_tok) {
+                    tokens[k].reading_hira = r;
+                }
+            }
             Some(None) => {}
-            None => pending.push((a, b)),
+            _ => pending.push((a, b)),
         }
     }
     if pending.is_empty() {
@@ -305,17 +314,23 @@ pub fn complete_unresolved_readings(
                 Predicted::Misaligned => {}
             }
         }
-        if let Some(r) = reading.as_ref() {
+        let cached_val = if let Some(r) = reading.as_ref() {
             assign_run(tokens, a, b, r, aligned.as_deref());
-        }
+            Some((a..b).map(|k| tokens[k].reading_hira.clone()).collect())
+        } else {
+            None
+        };
         if !completer.use_cache() {
             continue;
         }
+        let key: Vec<String> = (a..b)
+            .map(|k| text[tokens[k].byte_start..tokens[k].byte_end].to_string())
+            .collect();
         if let Ok(mut c) = cache().lock() {
             if c.len() >= CACHE_MAX {
                 c.clear();
             }
-            c.insert(text[s..e].to_string(), reading);
+            c.insert(key, cached_val);
         }
     }
 }

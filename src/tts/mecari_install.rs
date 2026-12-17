@@ -5,7 +5,7 @@
 //! whole online catalog fail to parse.
 
 use crate::stt::catalog::ArchiveType;
-use crate::stt::downloader::{download_spec_into, ModelDownloadSpec};
+use crate::stt::downloader::{compute_file_sha256, download_spec_into, ModelDownloadSpec};
 use crate::tts::mecari::{MECARI_MODEL_FILE, MECARI_WASM_FILE};
 use std::path::Path;
 
@@ -78,7 +78,19 @@ where
             ));
         }
     }
-    if !dir.join(MECARI_WASM_FILE).is_file() {
+    let wasm_path = dir.join(MECARI_WASM_FILE);
+    let wasm_ok = if wasm_path.is_file() {
+        match WASM_SHA256 {
+            Some(expected) => compute_file_sha256(&wasm_path)
+                .map(|actual| actual.eq_ignore_ascii_case(expected))
+                .unwrap_or(false),
+            None => std::fs::metadata(&wasm_path).map(|m| m.len() > 0).unwrap_or(false),
+        }
+    } else {
+        false
+    };
+    if !wasm_ok {
+        let _ = std::fs::remove_file(&wasm_path);
         download_spec_into(&wasm_spec(), dir, &on_progress)?;
     }
     Ok(())
