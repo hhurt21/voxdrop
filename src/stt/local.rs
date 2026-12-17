@@ -1475,19 +1475,21 @@ where
 /// Parses `sherpa-onnx` JSON output (`{"text": "..."}`) or CLI text and removes special tags.
 pub fn parse_sherpa_output(output: &str) -> String {
     let mut extracted = String::new();
+    let mut found_json = false;
     for line in output.lines().rev() {
         let trimmed = line.trim();
         if trimmed.starts_with('{') && trimmed.ends_with('}') {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
                 if let Some(t) = val.get("text").and_then(|v| v.as_str()) {
                     extracted = t.to_string();
+                    found_json = true;
                     break;
                 }
             }
         }
     }
 
-    if extracted.is_empty() {
+    if !found_json && extracted.is_empty() {
         for line in output.lines().rev() {
             let trimmed = line.trim();
             if trimmed.is_empty()
