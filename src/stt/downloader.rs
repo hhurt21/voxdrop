@@ -475,10 +475,14 @@ pub fn fetch_https_text_winhttp(url: &str, accept_json: bool) -> Result<String, 
     if !trimmed.starts_with("https://") {
         return Err("セキュリティ保護のため https:// URL のみ許可されています".into());
     }
-    fetch_text_winhttp_inner(trimmed, accept_json)
+    fetch_text_winhttp_inner(trimmed, accept_json, true)
 }
 
-fn fetch_text_winhttp_inner(url: &str, accept_json: bool) -> Result<String, String> {
+fn fetch_text_winhttp_inner(
+    url: &str,
+    accept_json: bool,
+    https_only: bool,
+) -> Result<String, String> {
     const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
     let mut current_url = url.trim().to_string();
     for _hop in 0..8usize {
@@ -618,7 +622,11 @@ fn fetch_text_winhttp_inner(url: &str, accept_json: bool) -> Result<String, Stri
 
         match hop_out {
             TextHop::Redirect(loc) => {
-                current_url = resolve_redirect_url(&current_url, &loc)?;
+                let next_url = resolve_redirect_url(&current_url, &loc)?;
+                if https_only && !next_url.starts_with("https://") {
+                    return Err("セキュリティ保護のため https:// 以外へのリダイレクトは拒否されました".into());
+                }
+                current_url = next_url;
                 continue;
             }
             TextHop::Body(status, bytes) => {

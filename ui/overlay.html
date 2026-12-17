@@ -286,11 +286,7 @@
             case "AudioLevel": {
               const pct = Math.min(100, Math.round((ev.rms / 0.2) * 100));
               meterFill.style.width = pct + "%";
-              if (ev.is_speaking) {
-                hud.classList.add("speaking");
-              }
-              ncTag.textContent = ev.rnnoise_active ? "RNNoise" : "NC OFF";
-              ncTag.className = "tag " + (ev.rnnoise_active ? "ok" : "");
+              hud.classList.toggle("speaking", !!ev.is_speaking);
               break;
             }
             case "TranscriptUpdate": {

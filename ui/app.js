@@ -1134,19 +1134,19 @@
       },
       noise_cancel: {
         enabled: $("chkNcEnabled").checked,
-        strength: parseFloat($("ncStrength").value),
+        strength: safeFloat($("ncStrength").value, 0.7),
         highpass_enabled: $("chkNcHighpass").checked,
         noise_gate_enabled: $("chkNcGate").checked,
-        vad_prob_threshold: parseFloat($("ncVadProbThreshold").value) || 0.3,
+        vad_prob_threshold: safeFloat($("ncVadProbThreshold").value, 0.3),
         radio_clarity_mode: $("chkNcRadioClarity").checked,
         vad_engine: $("ncVadEngine").value || "gtcrn-16k",
         stt_engine: $("ncSttEngine").value || "dpdfnet-16k",
-        dpdfnet_attenuation_limit_db: Math.abs(parseFloat($("ncDpdfLimit").value) || 12),
-        presence_eq_strength: parseFloat($("ncPresenceEq").value) || 0.55,
-        room_debox_strength: $("ncRoomDebox") ? parseFloat($("ncRoomDebox").value) : 0.35,
+        dpdfnet_attenuation_limit_db: Math.abs(safeFloat($("ncDpdfLimit").value, 12)),
+        presence_eq_strength: safeFloat($("ncPresenceEq").value, 0.55),
+        room_debox_strength: $("ncRoomDebox") ? safeFloat($("ncRoomDebox").value, 0.35) : 0.35,
         dereverb_enabled: $("chkNcDereverb") ? $("chkNcDereverb").checked : false,
         aec_enabled: $("chkAecEnabled") ? $("chkAecEnabled").checked : false,
-        aec_strength: $("aecStrength") ? parseFloat($("aecStrength").value) || 0.75 : 0.75,
+        aec_strength: $("aecStrength") ? safeFloat($("aecStrength").value, 0.75) : 0.75,
       },
       audio_device_fallbacks: splitCsv($("audioFallbacksInput").value),
       snippets: collectPairList("snippetRows", "trigger", "expansion").map((s, i) => ({
@@ -1166,15 +1166,15 @@
       })(),
       night_mode: {
         enabled: $("chkNightEnabled").checked,
-        start_hour: Math.max(0, Math.min(23, parseInt($("nightStartHour").value, 10) || 23)),
-        end_hour: Math.max(0, Math.min(23, parseInt($("nightEndHour").value, 10) || 6)),
-        tts_volume_scale: Math.max(0.1, Math.min(1.0, parseFloat($("nightTtsScale").value) || 0.45)),
+        start_hour: Math.max(0, Math.min(23, safeInt($("nightStartHour").value, 23))),
+        end_hour: Math.max(0, Math.min(23, safeInt($("nightEndHour").value, 6))),
+        tts_volume_scale: Math.max(0.1, Math.min(1.0, safeFloat($("nightTtsScale").value, 0.45))),
       },
       power_eco: {
         vram_watchdog_enabled: $("chkVramWatchdog").checked,
-        vram_threshold_pct: Math.max(50, Math.min(99, parseInt($("vramThresholdPct").value, 10) || 88)),
+        vram_threshold_pct: Math.max(50, Math.min(99, safeInt($("vramThresholdPct").value, 88))),
         auto_battery_eco: $("chkBatteryEco").checked,
-        eco_threads: Math.max(1, Math.min(16, parseInt($("ecoThreads").value, 10) || 2)),
+        eco_threads: Math.max(1, Math.min(16, safeInt($("ecoThreads").value, 2))),
       },
       discord_targets: {
         active_target_id: validActive,
@@ -1217,11 +1217,11 @@
         debug_log_toasts: $("chkTtsDebugLog").checked,
         voicevox: {
           base_url: $("ttsBaseUrl").value.trim() || "http://127.0.0.1:50021",
-          speaker_id: parseInt($("ttsSpeakerSelect").value, 10) || 0,
-          speed_scale: parseFloat($("ttsSpeed").value) || 1.15,
-          pitch_scale: parseFloat($("ttsPitch").value) || 0.0,
-          intonation_scale: parseFloat($("ttsIntonation").value) || 1.0,
-          volume_scale: parseFloat($("ttsVolume").value) || 1.0,
+          speaker_id: safeInt($("ttsSpeakerSelect").value, 0),
+          speed_scale: safeFloat($("ttsSpeed").value, 1.15),
+          pitch_scale: safeFloat($("ttsPitch").value, 0.0),
+          intonation_scale: safeFloat($("ttsIntonation").value, 1.0),
+          volume_scale: safeFloat($("ttsVolume").value, 1.0),
           auto_launch: $("chkTtsAutoLaunch").checked,
           exe_path: $("ttsExePath").value.trim(),
           stop_on_exit: $("chkTtsStopOnExit").checked,
@@ -1253,7 +1253,7 @@
       },
       sound: {
         enabled: $("chkSoundEnabled").checked,
-        volume: parseFloat($("soundVolume").value) || 0.45,
+        volume: safeFloat($("soundVolume").value, 0.45),
       },
       stt: {
         ...currentConfig.stt,
@@ -1265,10 +1265,10 @@
         preset: (currentConfig.stt && currentConfig.stt.preset) || "normal",
         accuracy: {
           wsola_enabled: $("chkWsolaEnabled").checked,
-          wsola_rate: parseFloat($("wsolaRate").value) || 0.84,
+          wsola_rate: safeFloat($("wsolaRate").value, 0.84),
           wsola_auto_fast: $("chkWsolaAutoFast").checked,
-          head_silence_pad_ms: parseInt($("headPadMs").value, 10) || 220,
-          tail_silence_pad_ms: parseInt($("tailPadMs").value, 10) || 300,
+          head_silence_pad_ms: Math.max(0, safeInt($("headPadMs").value, 220)),
+          tail_silence_pad_ms: Math.max(0, safeInt($("tailPadMs").value, 300)),
           overlap_chunking_enabled: $("chkOverlapEnabled").checked,
           overlap_threshold_sec: parseFloat($("overlapThresholdSec").value) || 12,
           overlap_sec: parseFloat($("overlapSec").value) || 1.5,
@@ -1294,7 +1294,7 @@
             base_url: $("llmBaseUrl").value.trim() || "http://127.0.0.1:8081",
             endpoint_path: $("llmEndpointPath").value.trim() || "/v1/chat/completions",
             model: $("llmModel").value.trim() || "qwen3-1.7b",
-            model_file: ($("llmModelFileSelect") && $("llmModelFileSelect").value) || ((currentConfig.stt && currentConfig.stt.accuracy && currentConfig.stt.accuracy.llm && currentConfig.stt.accuracy.llm.model_file) || ""),
+            model_file: $("llmModelFileSelect") ? $("llmModelFileSelect").value : ((currentConfig.stt && currentConfig.stt.accuracy && currentConfig.stt.accuracy.llm && currentConfig.stt.accuracy.llm.model_file) || ""),
             api_key: $("llmApiKey").value.trim(),
             server_exe_path: $("llmExePath").value.trim(),
             server_args: $("llmArgs").value.trim(),
@@ -1318,9 +1318,31 @@
     };
   }
 
+  function safeInt(val, fallback) {
+    const n = parseInt(val, 10);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function safeFloat(val, fallback) {
+    const n = parseFloat(val);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function saveNow() {
     const cfg = collectConfigFromUi();
-    if (cfg) send({ type: "SaveConfig", config: cfg });
+    if (cfg) {
+      currentConfig = cfg;
+      send({ type: "SaveConfig", config: cfg });
+    }
   }
 
   function updateModeButtons(mode) {
@@ -2322,6 +2344,10 @@
     }
   });
 
+  $("chkOverlayEnabled").addEventListener("change", () => {
+    send({ type: "ToggleOverlay" });
+  });
+
   $("chkOverlayClickThrough").addEventListener("change", (e) => {
     send({ type: "SetOverlayClickThrough", click_through: e.target.checked });
   });
@@ -2868,7 +2894,7 @@
       const row = document.createElement("div");
       row.className = "bench-item row space-between";
       const left = document.createElement("div");
-      left.innerHTML = `<strong>${c.label}</strong> <span class="small-label">(${Number(c.duration_sec || 0).toFixed(2)}s)</span><div class="small-label">期待: ${c.expected_text}</div>`;
+      left.innerHTML = `<strong>${escapeHtml(c.label)}</strong> <span class="small-label">(${Number(c.duration_sec || 0).toFixed(2)}s)</span><div class="small-label">期待: ${escapeHtml(c.expected_text)}</div>`;
       const del = document.createElement("button");
       del.type = "button";
       del.className = "btn-danger btn-sm";
@@ -2883,13 +2909,13 @@
   function renderStatsSummary(s) {
     const box = $("statsSummaryBox");
     if (!box || !s) return;
-    const engines = (s.engines || []).map(([k, v]) => `${k} (${v.device}): ${v.utterances}回 / 平均${v.utterances ? Math.round(v.total_infer_ms / v.utterances) : 0}ms`).join("<br>");
-    const tops = (s.top_misrecognitions || []).map(([lbl, cnt]) => `${lbl} (${cnt}回)`).join(" / ") || "なし";
+    const engines = (s.engines || []).map(([k, v]) => `${escapeHtml(k)} (${escapeHtml(v.device)}): ${Number(v.utterances || 0)}回 / 平均${v.utterances ? Math.round(v.total_infer_ms / v.utterances) : 0}ms`).join("<br>");
+    const tops = (s.top_misrecognitions || []).map(([lbl, cnt]) => `${escapeHtml(lbl)} (${Number(cnt || 0)}回)`).join(" / ") || "なし";
     box.innerHTML = `
       <div class="stats-grid">
-        <div class="stat-kpi"><div class="small-label">総発話回数</div><div class="kpi-val">${s.total_utterances || 0}</div></div>
+        <div class="stat-kpi"><div class="small-label">総発話回数</div><div class="kpi-val">${Number(s.total_utterances || 0)}</div></div>
         <div class="stat-kpi"><div class="small-label">取り消し率</div><div class="kpi-val">${Number(s.cancel_rate_pct || 0).toFixed(1)}%</div></div>
-        <div class="stat-kpi"><div class="small-label">平均推論時間</div><div class="kpi-val">${s.avg_infer_ms || 0} ms</div></div>
+        <div class="stat-kpi"><div class="small-label">平均推論時間</div><div class="kpi-val">${Number(s.avg_infer_ms || 0)} ms</div></div>
       </div>
       <div class="small-label" style="margin-top:8px"><b>エンジン別統計:</b><br>${engines || "-"}</div>
       <div class="small-label" style="margin-top:6px"><b>よくある修正ワード:</b> ${tops}</div>
@@ -3608,7 +3634,7 @@
         if (box) {
           box.className = "ab-result show";
           const ne = ev.recommended_noise_engine || "dpdfnet-16k";
-          box.innerHTML = `${ev.score_note} | 推奨VAD=${Number(ev.recommended_vad || 0.012).toFixed(3)}, EQ=${Number(ev.recommended_eq || 0.55).toFixed(2)}, WSOLA=${ev.recommended_wsola ? "ON" : "OFF"}, ノイズ抑制=${ne} <button type="button" class="btn-primary btn-sm" id="btnApplyCalibration">診断結果を1クリック適用</button>`;
+          box.innerHTML = `${escapeHtml(ev.score_note)} | 推奨VAD=${Number(ev.recommended_vad || 0.012).toFixed(3)}, EQ=${Number(ev.recommended_eq || 0.55).toFixed(2)}, WSOLA=${ev.recommended_wsola ? "ON" : "OFF"}, ノイズ抑制=${escapeHtml(ne)} <button type="button" class="btn-primary btn-sm" id="btnApplyCalibration">診断結果を1クリック適用</button>`;
           const b = $("btnApplyCalibration");
           if (b) {
             b.addEventListener("click", () => {

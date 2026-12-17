@@ -3249,9 +3249,9 @@ fn main() -> wry::Result<()> {
         .with_skip_taskbar(true)
         .with_undecorated_shadow(false)
         .with_inner_size(LogicalSize::new(400.0, 168.0))
-        .with_position(LogicalPosition::new(
-            state.config.overlay.x as f64,
-            state.config.overlay.y as f64,
+        .with_position(tao::dpi::PhysicalPosition::new(
+            state.config.overlay.x,
+            state.config.overlay.y,
         ))
         .with_visible(state.overlay_visible)
         .build(&event_loop)
