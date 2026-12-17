@@ -18,8 +18,12 @@ pub fn compute_rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
-    let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
-    (sum_sq / samples.len() as f32).sqrt()
+    let sum_sq: f32 = samples
+        .iter()
+        .map(|&s| if s.is_finite() { s * s } else { 0.0 })
+        .sum();
+    let rms = (sum_sq / samples.len() as f32).sqrt();
+    if rms.is_finite() { rms } else { 0.0 }
 }
 
 /// Self-Calibrating Adaptive Voice-vs-Noise VAD Segmenter at 16 kHz.
@@ -117,17 +121,22 @@ impl VadSegmenter {
 
     pub fn effective_start_threshold(&self) -> f32 {
         if self.config.auto_adjust {
-            (self.noise_floor * 2.0 + 0.0045).clamp(0.005, 0.12)
+            let nf = if self.noise_floor.is_finite() { self.noise_floor } else { 0.005 };
+            (nf * 2.0 + 0.0045).clamp(0.005, 0.12)
         } else {
-            self.config.threshold.max(0.001)
+            let th = if self.config.threshold.is_finite() { self.config.threshold } else { 0.015 };
+            th.max(0.001)
         }
     }
 
     fn effective_keep_threshold(&self, start_th: f32) -> f32 {
+        let safe_start = if start_th.is_finite() { start_th.max(0.005) } else { 0.015 };
         if self.config.auto_adjust {
-            (self.noise_floor * 1.35 + 0.0025).clamp(0.003, start_th * 0.72)
+            let nf = if self.noise_floor.is_finite() { self.noise_floor } else { 0.005 };
+            let hi = (safe_start * 0.72).max(0.003);
+            (nf * 1.35 + 0.0025).clamp(0.003, hi)
         } else {
-            start_th * 0.55
+            safe_start * 0.55
         }
     }
 

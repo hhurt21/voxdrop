@@ -474,6 +474,21 @@ pub fn load_merged_catalog(data_dir: &Path) -> Vec<ResolvedCatalogModel> {
         .collect()
 }
 
+fn is_safe_model_rel_path(rel: &str) -> bool {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut has_normal = false;
+    for c in Path::new(trimmed).components() {
+        match c {
+            std::path::Component::Normal(_) => has_normal = true,
+            _ => return false,
+        }
+    }
+    has_normal
+}
+
 pub fn parse_and_validate_manifest(raw: &str) -> Result<CatalogManifest, String> {
     let manifest: CatalogManifest =
         serde_json::from_str(raw).map_err(|e| format!("カタログJSON解析エラー: {}", e))?;
@@ -495,6 +510,14 @@ pub fn parse_and_validate_manifest(raw: &str) -> Result<CatalogManifest, String>
         }
         if m.benefits.is_empty() || m.benefits.iter().all(|b| b.trim().is_empty()) {
             return Err(format!("モデル {} に利点 (benefits) が未定義です", m.id));
+        }
+        if !m.local_rel_path.trim().is_empty() && !is_safe_model_rel_path(&m.local_rel_path) {
+            return Err(format!("モデル {} の local_rel_path が不正です", m.id));
+        }
+        for name in &m.local_match {
+            if !is_safe_model_rel_path(name) {
+                return Err(format!("モデル {} の local_match が不正です", m.id));
+            }
         }
     }
     Ok(manifest)
@@ -1384,16 +1407,32 @@ pub fn find_matched_path(models_dir: &Path, entry: &CatalogManifestEntry) -> Opt
     if !models_dir.exists() {
         return None;
     }
-    if !entry.local_rel_path.trim().is_empty() {
+    let canon_root = fs::canonicalize(models_dir).ok()?;
+    let verify_inside = |p: PathBuf| -> Option<PathBuf> {
+        let canon = fs::canonicalize(&p).ok()?;
+        if canon.starts_with(&canon_root) && canon != canon_root {
+            Some(p)
+        } else {
+            None
+        }
+    };
+    if is_safe_model_rel_path(&entry.local_rel_path) {
         let rp = models_dir.join(entry.local_rel_path.trim());
         if rp.exists() {
-            return Some(rp);
+            if let Some(valid) = verify_inside(rp) {
+                return Some(valid);
+            }
         }
     }
     for name in &entry.local_match {
-        let p = models_dir.join(name);
+        if !is_safe_model_rel_path(name) {
+            continue;
+        }
+        let p = models_dir.join(name.trim());
         if p.exists() {
-            return Some(p);
+            if let Some(valid) = verify_inside(p) {
+                return Some(valid);
+            }
         }
     }
     if entry.id == "qwen3-asr-0.6b-int8" {
