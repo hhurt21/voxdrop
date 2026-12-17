@@ -216,7 +216,7 @@ pub fn query_best_dxgi_adapter() -> Option<DxgiAdapterSummary> {
                             available_for_reservation: 0,
                             current_reservation: 0,
                         };
-                        if qvmi(adapter_ptr, 0, 0, &mut info) >= 0 && info.budget > 0 {
+                        if qvmi(a3_ptr, 0, 0, &mut info) >= 0 && info.budget > 0 {
                             used_gb =
                                 Some((info.current_usage as f64 / (1024.0 * 1024.0 * 1024.0)) as f32);
                             let pct = ((info.current_usage as f64 / info.budget as f64) * 100.0)

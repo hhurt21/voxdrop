@@ -914,7 +914,17 @@ where
     let stream = match sample_format {
         SampleFormat::F32 => device.build_input_stream(
             &stream_config,
-            move |data: &[f32], _| process_f32(data),
+            move |data: &[f32], _| {
+                if data.iter().all(|s| s.is_finite()) {
+                    process_f32(data);
+                } else {
+                    let clean: Vec<f32> = data
+                        .iter()
+                        .map(|&s| if s.is_finite() { s } else { 0.0 })
+                        .collect();
+                    process_f32(&clean);
+                }
+            },
             err_cb,
             None,
         ),

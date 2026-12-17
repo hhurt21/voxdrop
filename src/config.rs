@@ -1201,6 +1201,11 @@ impl AppConfig {
 
     pub fn load_or_default() -> (Self, PathBuf) {
         let path = Self::default_path();
+        if !path.exists() {
+            let cfg = Self::default();
+            let _ = cfg.save_to(&path);
+            return (cfg, path);
+        }
         match Self::load_from(&path) {
             Ok(mut cfg) => {
                 if cfg.migrate() {
@@ -1208,10 +1213,15 @@ impl AppConfig {
                 }
                 (cfg, path)
             }
-            Err(_) => {
-                let cfg = Self::default();
-                let _ = cfg.save_to(&path);
-                (cfg, path)
+            Err(err) => {
+                eprintln!("[voxdrop] config load failed, preserving original: {}", err);
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let bak = path.with_extension(format!("json.corrupt.{}.bak", ts));
+                let _ = fs::copy(&path, &bak);
+                (Self::default(), path)
             }
         }
     }
@@ -1241,15 +1251,18 @@ impl AppConfig {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("設定のシリアライズに失敗しました: {}", e))?;
 
+        use std::io::Write;
         let tmp_path = path.with_extension("json.tmp");
-        fs::write(&tmp_path, json.as_bytes())
-            .map_err(|e| format!("一時設定ファイルの書き込みに失敗しました: {}", e))?;
-
-        if path.exists() {
-            let _ = fs::remove_file(path);
+        {
+            let mut f = fs::File::create(&tmp_path)
+                .map_err(|e| format!("一時設定ファイルの作成に失敗しました: {}", e))?;
+            f.write_all(json.as_bytes())
+                .map_err(|e| format!("一時設定ファイルの書き込みに失敗しました: {}", e))?;
+            f.sync_all()
+                .map_err(|e| format!("一時設定ファイルの同期に失敗しました: {}", e))?;
         }
+
         fs::rename(&tmp_path, path)
-            .or_else(|_| fs::write(path, json.as_bytes()))
             .map_err(|e| format!("設定ファイルの保存に失敗しました ({}): {}", path.display(), e))?;
         Ok(())
     }

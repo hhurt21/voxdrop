@@ -25,11 +25,8 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
+    IsIconic, IsWindowVisible,
 };
-
-const WM_GETOBJECT_MSG: u32 = 0x003D;
-const OBJID_CLIENT_LPARAM: isize = -4;
 
 #[derive(Debug, Clone)]
 pub enum UiaDmEvent {
@@ -357,18 +354,6 @@ fn extract_self_name_from_status_label(label: &str) -> Option<String> {
 }
 
 unsafe fn scan_discord_snapshot(hwnd: HWND, title: &str) -> Option<UiaScanSnapshot> {
-    // Gently ping Chromium's accessibility tree even when Discord is behind another window / minimized
-    let mut _msg_res: usize = 0;
-    let _ = SendMessageTimeoutW(
-        hwnd,
-        WM_GETOBJECT_MSG,
-        windows::Win32::Foundation::WPARAM(0),
-        LPARAM(OBJID_CLIENT_LPARAM),
-        SMTO_ABORTIFHUNG,
-        80,
-        Some(&mut _msg_res),
-    );
-
     let uia: IUIAutomation =
         CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
     let root = uia.ElementFromHandle(hwnd).ok()?;

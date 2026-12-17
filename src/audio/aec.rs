@@ -163,7 +163,22 @@ pub fn start_loopback_reference_stream(ref_buf: Arc<Mutex<LoopbackRefBuffer>>) -
     // On Windows WASAPI, `build_input_stream` on an output device opens WASAPI Loopback!
     let stream = match sample_format {
         SampleFormat::F32 => out_dev
-            .build_input_stream(&cfg, move |d: &[f32], _| handle_f32(d), err_cb, None)
+            .build_input_stream(
+                &cfg,
+                move |d: &[f32], _| {
+                    if d.iter().all(|s| s.is_finite()) {
+                        handle_f32(d);
+                    } else {
+                        let clean: Vec<f32> = d
+                            .iter()
+                            .map(|&s| if s.is_finite() { s } else { 0.0 })
+                            .collect();
+                        handle_f32(&clean);
+                    }
+                },
+                err_cb,
+                None,
+            )
             .ok()?,
         SampleFormat::I16 => out_dev
             .build_input_stream(
