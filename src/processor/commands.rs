@@ -281,6 +281,20 @@ pub fn parse_target_switch(
     // 2. Prefix form: "<prefix>[、,\s]*<passphrase_or_friend_name>[<suffix>][、,\s]*<remaining>"
     for prefix in &prefixes {
         if let Some(after_prefix) = strip_prefix_ci(stripped, prefix) {
+            // Avoid hijacking words like "DMM..." when an ASCII prefix continues directly into ASCII letters/digits.
+            let prefix_ends_ascii = prefix
+                .chars()
+                .last()
+                .map(|c| c.is_ascii_alphanumeric())
+                .unwrap_or(false);
+            let next_is_ascii = after_prefix
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_alphanumeric())
+                .unwrap_or(false);
+            if prefix_ends_ascii && next_is_ascii {
+                continue;
+            }
             let body = trim_leading_sep(after_prefix);
             if body.is_empty() {
                 continue;
@@ -531,7 +545,6 @@ pub fn parse_voice_command_ex(
             "エンタ",
             "エンサー",
             "エンザー",
-            "ンター",
             "enter",
         ] {
             candidates.push((VoiceCommand::Send, alias.to_string()));

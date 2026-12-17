@@ -318,11 +318,18 @@ pub fn parse_wpn_toast_xml(handler_primary_id: &str, xml: &str) -> Option<RawToa
         return None;
     }
 
-    // Check `<toast launch="...">` for Discord `/channels/@me/` vs `/channels/<guild_id>/`
+    // Check ONLY `<toast ...>` opening tag (e.g. `launch="..."`) for Discord `/channels/@me/` vs `/channels/<guild_id>/`
+    // so URLs inside the message body cannot misclassify a DM as a server message or vice versa.
     let lower_xml = xml.to_ascii_lowercase();
-    let app_name_hint = if lower_xml.contains("/channels/@me/") {
+    let toast_header = if let Some(start) = lower_xml.find("<toast") {
+        let after = &lower_xml[start..];
+        after.find('>').map(|end| &after[..=end]).unwrap_or("")
+    } else {
+        ""
+    };
+    let app_name_hint = if toast_header.contains("/channels/@me/") {
         "Discord [dm]".to_string()
-    } else if has_numeric_guild_channel_url(&lower_xml) {
+    } else if has_numeric_guild_channel_url(toast_header) {
         "Discord [server]".to_string()
     } else if handler_primary_id.to_ascii_lowercase().contains("discord") {
         "Discord".to_string()

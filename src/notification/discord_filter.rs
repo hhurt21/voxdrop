@@ -23,7 +23,7 @@ pub struct ParsedDiscordNotification {
 /// within `dedup_window_ms`.
 pub struct NotificationDeduplicator {
     cap: usize,
-    entries: VecDeque<(u64, String, Instant)>,
+    entries: VecDeque<(u64, String, bool, Instant)>,
 }
 
 impl NotificationDeduplicator {
@@ -46,24 +46,25 @@ impl NotificationDeduplicator {
         if self
             .entries
             .iter()
-            .any(|(h, _, ts)| *h == key && now.saturating_duration_since(*ts) <= window)
+            .any(|(h, _, _, ts)| *h == key && now.saturating_duration_since(*ts) <= window)
         {
             return true;
         }
         while self.entries.len() >= self.cap {
             self.entries.pop_front();
         }
+        let is_real_body = !body.starts_with("__badge_");
         self.entries
-            .push_back((key, normalize_sender_key(sender), now));
+            .push_back((key, normalize_sender_key(sender), is_real_body, now));
         false
     }
 
     pub fn seen_sender_recently(&self, sender: &str, window_ms: u64, now: Instant) -> bool {
         let s = normalize_sender_key(sender);
         let window = Duration::from_millis(window_ms);
-        self.entries
-            .iter()
-            .any(|(_, prev_s, ts)| *prev_s == s && now.saturating_duration_since(*ts) <= window)
+        self.entries.iter().any(|(_, prev_s, is_real_body, ts)| {
+            *is_real_body && *prev_s == s && now.saturating_duration_since(*ts) <= window
+        })
     }
 }
 

@@ -726,17 +726,33 @@ fn run_whisper_pass_with_tokens(
                     let prob = data.p.clamp(0.0, 1.0);
                     pending_bytes.extend_from_slice(bytes);
                     pending_probs.push(prob);
-                    if let Ok(valid_str) = std::str::from_utf8(&pending_bytes) {
-                        if !valid_str.is_empty() && !pending_probs.is_empty() {
-                            let avg =
-                                pending_probs.iter().sum::<f32>() / pending_probs.len() as f32;
-                            tokens_out.push(crate::stt::TranscribedToken {
-                                text: valid_str.to_string(),
-                                prob: avg,
-                            });
+                    match std::str::from_utf8(&pending_bytes) {
+                        Ok(valid_str) => {
+                            if !valid_str.is_empty() && !pending_probs.is_empty() {
+                                let avg =
+                                    pending_probs.iter().sum::<f32>() / pending_probs.len() as f32;
+                                tokens_out.push(crate::stt::TranscribedToken {
+                                    text: valid_str.to_string(),
+                                    prob: avg,
+                                });
+                            }
+                            pending_bytes.clear();
+                            pending_probs.clear();
                         }
-                        pending_bytes.clear();
-                        pending_probs.clear();
+                        Err(e) if e.error_len().is_some() || pending_bytes.len() > 16 => {
+                            let lossy = String::from_utf8_lossy(&pending_bytes).into_owned();
+                            if !lossy.is_empty() && !pending_probs.is_empty() {
+                                let avg =
+                                    pending_probs.iter().sum::<f32>() / pending_probs.len() as f32;
+                                tokens_out.push(crate::stt::TranscribedToken {
+                                    text: lossy,
+                                    prob: avg,
+                                });
+                            }
+                            pending_bytes.clear();
+                            pending_probs.clear();
+                        }
+                        Err(_) => {}
                     }
                 }
             }

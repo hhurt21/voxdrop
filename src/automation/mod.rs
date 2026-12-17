@@ -153,12 +153,24 @@ pub fn navigate_and_focus_discord_target(
             .and_then(|g| g.clone())
             .map(|(last_id, last_title)| last_id == target.id && !last_title.is_empty() && last_title == cur_title)
             .unwrap_or(false);
-        let norm_title = discord::normalize_for_match(&cur_title);
+        // Match against Discord's actual channel/DM title segments (before " - Discord"), not loose substring.
+        let title_head = cur_title
+            .rsplit_once(" - ")
+            .map(|(head, _)| head)
+            .unwrap_or(&cur_title);
+        let title_segments: Vec<String> = title_head
+            .split(['|', '•', '·'])
+            .map(|seg| {
+                let trimmed = seg.trim().trim_start_matches(['@', '#', '•', '*', '(', ')']);
+                discord::normalize_for_match(trimmed)
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
         let norm_name = discord::normalize_for_match(&target.name);
-        let title_matches = (!norm_name.is_empty() && norm_title.contains(&norm_name))
+        let title_matches = (!norm_name.is_empty() && title_segments.iter().any(|s| s == &norm_name))
             || target.passphrases.iter().any(|p| {
                 let np = discord::normalize_for_match(p);
-                !np.is_empty() && norm_title.contains(&np)
+                !np.is_empty() && title_segments.iter().any(|s| s == &np)
             });
         // Also if Discord title is already a DM (`@username - Discord`) and target is user_only_dm
         // that we already opened, we don't need to re-open the profile modal!
@@ -214,7 +226,7 @@ pub fn navigate_and_focus_discord_target(
 
     if let Some(link) = discord::build_deep_link(target) {
         discord::open_deep_link(&link)?;
-        let _ = window::ensure_allowed_foreground(allowed, 1000);
+        window::ensure_allowed_foreground(allowed, 1000)?;
 
         if is_user_only_dm {
             // `discord://-/users/<id>` opens the User Profile modal -> fast native FindFirst click on "メッセージ"!
@@ -222,6 +234,7 @@ pub fn navigate_and_focus_discord_target(
             if clicked_dm {
                 thread::sleep(Duration::from_millis(180));
             } else if !target.name.trim().is_empty() {
+                window::ensure_allowed_foreground(allowed, 600)?;
                 let _ = input::send_key_action(KeyAction::Escape);
                 thread::sleep(Duration::from_millis(60));
                 if input::send_key_action(KeyAction::CtrlK).is_ok() {
@@ -241,7 +254,7 @@ pub fn navigate_and_focus_discord_target(
             thread::sleep(Duration::from_millis(navigate_delay_ms.clamp(120, 1200)));
         }
     } else if target.kind == DiscordTargetKind::Dm && !target.name.trim().is_empty() {
-        let _ = window::ensure_allowed_foreground(allowed, 1000);
+        window::ensure_allowed_foreground(allowed, 1000)?;
         if input::send_key_action(KeyAction::CtrlK).is_ok() {
             thread::sleep(Duration::from_millis(120));
             let query = format!("@{}", target.name.trim());
@@ -257,7 +270,7 @@ pub fn navigate_and_focus_discord_target(
     }
 
     // Fast native FindAll(Edit) click & focus on Discord's chat input box (~40ms!)
-    let _ = window::ensure_allowed_foreground(allowed, 800);
+    window::ensure_allowed_foreground(allowed, 800)?;
     let focused = uia::focus_discord_chat_input(allowed, 800);
 
     // Record the navigated Discord window title so subsequent sends take ~0.14s!

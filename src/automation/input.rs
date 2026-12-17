@@ -133,11 +133,17 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
 fn send_combo(modifier: VIRTUAL_KEY, key: VIRTUAL_KEY) -> Result<(), String> {
     send_inputs(&[key_input(modifier, false)])?;
     thread::sleep(Duration::from_millis(10));
-    send_inputs(&[key_input(key, false)])?;
-    thread::sleep(Duration::from_millis(12));
-    send_inputs(&[key_input(key, true)])?;
+    let res = (|| -> Result<(), String> {
+        send_inputs(&[key_input(key, false)])?;
+        thread::sleep(Duration::from_millis(12));
+        send_inputs(&[key_input(key, true)])
+    })();
     thread::sleep(Duration::from_millis(10));
-    send_inputs(&[key_input(modifier, true)])
+    let rel = send_inputs(&[key_input(modifier, true)]);
+    if res.is_err() {
+        let _ = send_inputs(&[key_input(key, true)]);
+    }
+    res.and(rel)
 }
 
 fn send_combo3(m1: VIRTUAL_KEY, m2: VIRTUAL_KEY, key: VIRTUAL_KEY) -> Result<(), String> {
@@ -149,7 +155,15 @@ fn send_combo3(m1: VIRTUAL_KEY, m2: VIRTUAL_KEY, key: VIRTUAL_KEY) -> Result<(),
         key_input(m2, true),
         key_input(m1, true),
     ];
-    send_inputs(&seq)
+    let res = send_inputs(&seq);
+    if res.is_err() {
+        let _ = send_inputs(&[
+            key_input(key, true),
+            key_input(m2, true),
+            key_input(m1, true),
+        ]);
+    }
+    res
 }
 
 fn send_single_key(key: VIRTUAL_KEY) -> Result<(), String> {
