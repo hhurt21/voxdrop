@@ -397,8 +397,22 @@ pub fn ensure_http_asr_running(cfg: &HttpAsrConfig) -> Result<String, String> {
 pub fn stop_http_asr_if_started_by_us() {
     if let Ok(mut g) = HTTP_ASR_PROC.lock() {
         if let Some(mut child) = g.take() {
+            let pid = child.id();
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
             let _ = child.kill();
-            let _ = child.wait();
+            let deadline = Instant::now() + Duration::from_millis(400);
+            while Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
     }
 }

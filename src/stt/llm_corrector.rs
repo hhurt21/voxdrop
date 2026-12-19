@@ -442,8 +442,22 @@ pub fn ensure_llm_server_running(cfg: &LlmCorrectionConfig) -> Result<String, St
 pub fn stop_llm_server_if_started_by_us() {
     if let Ok(mut g) = OWNED_LLM_CHILD.lock() {
         if let Some(mut c) = g.take() {
+            let pid = c.id();
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
             let _ = c.kill();
-            let _ = c.wait();
+            let deadline = Instant::now() + Duration::from_millis(400);
+            while Instant::now() < deadline {
+                if matches!(c.try_wait(), Ok(Some(_)) | Err(_)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
     }
 }
