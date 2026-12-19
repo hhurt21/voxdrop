@@ -160,12 +160,27 @@ pub fn ensure_running(base_url: &str, configured_path: &str) -> Result<String, S
     Err("VOICEVOX を起動しましたが応答がありません（45秒タイムアウト）".into())
 }
 
-/// Stops the engine only if VoxDrop started it.
+/// Stops the engine (and any child processes it spawned) only if VoxDrop started it.
+/// Bounded to ~400ms so app exit can never hang waiting on an unresponsive process.
 pub fn stop_if_started_by_us() {
     if let Ok(mut g) = ENGINE_PROC.lock() {
         if let Some(mut child) = g.take() {
+            let pid = child.id();
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
             let _ = child.kill();
-            let _ = child.wait();
+            let deadline = Instant::now() + Duration::from_millis(400);
+            while Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
     }
 }

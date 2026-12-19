@@ -720,7 +720,13 @@ where
     let to_48k = Arc::new(Mutex::new(LinearResampler::new(in_rate, RNNOISE_SAMPLE_RATE)));
     let to_16k_vad = Arc::new(Mutex::new(Decimator48To16::new()));
     let to_16k_stt = Arc::new(Mutex::new(Decimator48To16::new()));
-    let last_meter = Arc::new(Mutex::new(Instant::now() - Duration::from_millis(50)));
+    // (last_sent, last_rms, last_speaking, last_vad_prob)
+    let last_meter = Arc::new(Mutex::new((
+        Instant::now() - Duration::from_millis(100),
+        -1.0f32,
+        false,
+        -1.0f32,
+    )));
     let tts_echo_muted = Arc::new(AtomicBool::new(false));
 
     let process_f32 = {
@@ -758,8 +764,10 @@ where
                     callback(AudioEvent::SpeechCancelled);
                 }
                 if let Ok(mut last) = last_meter.lock() {
-                    if last.elapsed() >= Duration::from_millis(66) {
-                        *last = Instant::now();
+                    if last.0.elapsed() >= Duration::from_millis(100)
+                        && (last.1 > 0.0 || last.2 || last.3 > 0.0)
+                    {
+                        *last = (Instant::now(), 0.0, false, 0.0);
                         callback(AudioEvent::Level {
                             rms: 0.0,
                             is_speaking: false,
@@ -865,10 +873,14 @@ where
                 vad_prob
             };
 
-            // Throttle UI meter updates to ~30 fps (every 33ms)
+            // Throttle UI meter updates to ~12.5 fps (every 80ms) and skip near-identical idle frames
             if let Ok(mut last) = last_meter.lock() {
-                if last.elapsed() >= Duration::from_millis(33) {
-                    *last = Instant::now();
+                let elapsed = last.0.elapsed();
+                let changed = is_speaking != last.2
+                    || (rms - last.1).abs() >= 0.002
+                    || (display_vad_prob - last.3).abs() >= 0.02;
+                if elapsed >= Duration::from_millis(80) && (changed || elapsed >= Duration::from_millis(500)) {
+                    *last = (Instant::now(), rms, is_speaking, display_vad_prob);
                     callback(AudioEvent::Level {
                         rms,
                         is_speaking,

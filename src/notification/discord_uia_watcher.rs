@@ -353,11 +353,17 @@ fn extract_self_name_from_status_label(label: &str) -> Option<String> {
     None
 }
 
-unsafe fn scan_discord_snapshot(hwnd: HWND, title: &str) -> Option<UiaScanSnapshot> {
-    let uia: IUIAutomation =
-        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+unsafe fn scan_discord_snapshot(
+    uia: &IUIAutomation,
+    walker: &IUIAutomationTreeWalker,
+    hwnd: HWND,
+    title: &str,
+    shutdown: &AtomicBool,
+) -> Option<UiaScanSnapshot> {
+    if shutdown.load(Ordering::Relaxed) {
+        return None;
+    }
     let root = uia.ElementFromHandle(hwnd).ok()?;
-    let walker = uia.ControlViewWalker().ok()?;
 
     let mut snap = UiaScanSnapshot::default();
     let (title_srv, title_ch, title_dm) = parse_discord_window_title(title);
@@ -365,29 +371,39 @@ unsafe fn scan_discord_snapshot(hwnd: HWND, title: &str) -> Option<UiaScanSnapsh
     snap.open_dm_friend = title_dm;
 
     let mut visited = 0usize;
+    let deadline = std::time::Instant::now() + Duration::from_millis(200);
     walk_snapshot(
-        &walker,
+        walker,
         &root,
         ScanRegion::Unknown,
         0,
         &mut visited,
+        deadline,
+        shutdown,
         &mut snap,
     );
     Some(snap)
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn walk_snapshot(
     walker: &IUIAutomationTreeWalker,
     node: &IUIAutomationElement,
     region: ScanRegion,
     depth: usize,
     visited: &mut usize,
+    deadline: std::time::Instant,
+    shutdown: &AtomicBool,
     snap: &mut UiaScanSnapshot,
 ) {
-    const MAX_DEPTH: usize = 38;
-    const MAX_VISITED: usize = 12_000;
+    const MAX_DEPTH: usize = 30;
+    const MAX_VISITED: usize = 2_500;
 
-    if depth > MAX_DEPTH || *visited > MAX_VISITED {
+    if depth > MAX_DEPTH
+        || *visited > MAX_VISITED
+        || shutdown.load(Ordering::Relaxed)
+        || (*visited % 32 == 0 && std::time::Instant::now() >= deadline)
+    {
         return;
     }
     if let ScanRegion::ServersContainer(start_d) = region {
@@ -493,8 +509,20 @@ unsafe fn walk_snapshot(
 
     if let Ok(mut child) = walker.GetFirstChildElement(node) {
         let mut siblings = 0usize;
-        while siblings < 180 && *visited <= MAX_VISITED {
-            walk_snapshot(walker, &child, next_region, depth + 1, visited, snap);
+        while siblings < 120
+            && *visited <= MAX_VISITED
+            && !shutdown.load(Ordering::Relaxed)
+        {
+            walk_snapshot(
+                walker,
+                &child,
+                next_region,
+                depth + 1,
+                visited,
+                deadline,
+                shutdown,
+                snap,
+            );
             siblings += 1;
             match walker.GetNextSiblingElement(&child) {
                 Ok(next) => child = next,
@@ -1122,6 +1150,7 @@ impl DiscordUiaWatcher {
 
         thread::spawn(move || unsafe {
             let com_inited = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let mut uia_pair: Option<(IUIAutomation, IUIAutomationTreeWalker)> = None;
             let mut initialized_badges = false;
             let mut prev_badges: HashMap<String, u32> = HashMap::new();
             let mut dm_tracker = OpenDmTracker::default();
@@ -1135,8 +1164,19 @@ impl DiscordUiaWatcher {
                     dm_tracker.reset();
                     prev_window_found = false;
                     last_logged_title.clear();
+                    uia_pair = None;
                     thread::sleep(Duration::from_millis(400));
                     continue;
+                }
+
+                if uia_pair.is_none() {
+                    let uia_res: windows::core::Result<IUIAutomation> =
+                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER);
+                    if let Ok(uia) = uia_res {
+                        if let Ok(walker) = uia.ControlViewWalker() {
+                            uia_pair = Some((uia, walker));
+                        }
+                    }
                 }
 
                 let dbg = debug_bg.load(Ordering::Relaxed);
@@ -1154,7 +1194,12 @@ impl DiscordUiaWatcher {
                             }
                         }
 
-                        if let Some(snap) = scan_discord_snapshot(hwnd, &title) {
+                        let snap_opt = if let Some((ref uia, ref walker)) = uia_pair {
+                            scan_discord_snapshot(uia, walker, hwnd, &title, &shutdown_bg)
+                        } else {
+                            None
+                        };
+                        if let Some(snap) = snap_opt {
                             let (new_msgs, baseline_seeded, skipped_self) = dm_tracker.update(
                                 snap.open_dm_friend.as_deref(),
                                 snap.self_display_name.as_deref(),
@@ -1225,7 +1270,13 @@ impl DiscordUiaWatcher {
                     }
                 }
 
-                thread::sleep(Duration::from_millis(900));
+                // Poll every 2.5s in short 250ms slices so shutdown is responsive and CPU stays low
+                for _ in 0..10 {
+                    if shutdown_bg.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
             }
 
             if com_inited {

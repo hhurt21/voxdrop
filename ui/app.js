@@ -2937,25 +2937,43 @@
         break;
       case "AudioLevel": {
         const pct = Math.min(100, Math.round((ev.rms / 0.2) * 100));
-        $("meterBar").style.width = pct + "%";
-        const badge = $("speakingBadge");
-        badge.textContent = ev.is_speaking ? "発話検知" : "無音";
-        badge.classList.toggle("active", !!ev.is_speaking);
+        const prev = window._lastAudioLevel || {};
+        if (prev.pct !== pct) {
+          $("meterBar").style.width = pct + "%";
+        }
+        const sp = !!ev.is_speaking;
+        if (prev.sp !== sp) {
+          const badge = $("speakingBadge");
+          badge.textContent = sp ? "発話検知" : "無音";
+          badge.classList.toggle("active", sp);
+        }
 
-        if ($("chkVadAutoAdjust").checked && ev.effective_threshold > 0) {
-          updateThresholdMarker(ev.effective_threshold);
-          $("vadThresholdVal").textContent = Number(ev.effective_threshold).toFixed(3) + " (自動)";
-          $("vadNoiseFloorHint").textContent = `(ノイズ床: ${Number(ev.noise_floor || 0).toFixed(3)})`;
-        } else {
-          $("vadNoiseFloorHint").textContent = "";
+        const autoAdj = $("chkVadAutoAdjust").checked && ev.effective_threshold > 0;
+        const thrKey = autoAdj
+          ? `${Number(ev.effective_threshold).toFixed(3)}|${Number(ev.noise_floor || 0).toFixed(3)}`
+          : "";
+        if (prev.thrKey !== thrKey) {
+          if (autoAdj) {
+            updateThresholdMarker(ev.effective_threshold);
+            $("vadThresholdVal").textContent = Number(ev.effective_threshold).toFixed(3) + " (自動)";
+            $("vadNoiseFloorHint").textContent = `(ノイズ床: ${Number(ev.noise_floor || 0).toFixed(3)})`;
+          } else {
+            $("vadNoiseFloorHint").textContent = "";
+          }
         }
 
         const probPct = Math.min(100, Math.max(0, Math.round((ev.vad_prob || 0) * 100)));
-        $("vadProbBar").style.width = probPct + "%";
-        $("vadProbVal").textContent = probPct + "%";
-        const ncLive = $("ncLiveBadge");
-        ncLive.textContent = ev.rnnoise_active ? "RNNoise 稼働中" : "RNNoise OFF";
-        ncLive.className = "pill " + (ev.rnnoise_active ? "ok" : "");
+        if (prev.probPct !== probPct) {
+          $("vadProbBar").style.width = probPct + "%";
+          $("vadProbVal").textContent = probPct + "%";
+        }
+        const rn = !!ev.rnnoise_active;
+        if (prev.rn !== rn) {
+          const ncLive = $("ncLiveBadge");
+          ncLive.textContent = rn ? "RNNoise 稼働中" : "RNNoise OFF";
+          ncLive.className = "pill " + (rn ? "ok" : "");
+        }
+        window._lastAudioLevel = { pct, sp, thrKey, probPct, rn };
         break;
       }
       case "TranscriptUpdate":

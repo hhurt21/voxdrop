@@ -3268,7 +3268,7 @@ fn main() -> wry::Result<()> {
         .build(&overlay_window)?;
 
     let tray_proxy = proxy.clone();
-    let tray = match TrayManager::new(move |action| {
+    let mut tray = match TrayManager::new(move |action| {
         let _ = tray_proxy.send_event(UserEvent::Tray(action));
     }) {
         Ok(t) => Some(t),
@@ -3286,8 +3286,59 @@ fn main() -> wry::Result<()> {
     let overlay_window_id = overlay_window.id();
     let mut pending_boot_warnings = initial_hk_warnings;
 
+    let mut shutting_down = false;
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
+
+        macro_rules! perform_clean_exit {
+            () => {{
+                if !shutting_down {
+                    shutting_down = true;
+                    window.set_visible(false);
+                    overlay_window.set_visible(false);
+                    let _ = tray.take();
+                    let _ = hotkey_mgr.take();
+                    let _ = state.config.save_to(&state.config_path);
+                    notif_ctrl.shutdown();
+                    tts_ctrl.shutdown();
+                    audio_ctrl.shutdown();
+                    let _ = stt_tx.send(SttWorkerMsg::Shutdown);
+
+                    let stop_vv = state.config.discord_tts.voicevox.stop_on_exit;
+                    let stop_asr = state.config.stt.http_asr.stop_on_exit;
+                    let stop_llm = state.config.stt.accuracy.llm.stop_on_exit;
+                    if stop_vv || stop_asr || stop_llm {
+                        let (done_tx, done_rx) = mpsc::channel::<()>();
+                        thread::spawn(move || {
+                            let mut handles = Vec::new();
+                            if stop_vv {
+                                handles.push(thread::spawn(|| {
+                                    tts::launcher::stop_if_started_by_us();
+                                }));
+                            }
+                            if stop_asr {
+                                handles.push(thread::spawn(|| {
+                                    stt::http_asr::stop_http_asr_if_started_by_us();
+                                }));
+                            }
+                            if stop_llm {
+                                handles.push(thread::spawn(|| {
+                                    stt::llm_corrector::stop_llm_server_if_started_by_us();
+                                }));
+                            }
+                            for h in handles {
+                                let _ = h.join();
+                            }
+                            let _ = done_tx.send(());
+                        });
+                        let _ = done_rx.recv_timeout(Duration::from_millis(1200));
+                    }
+                }
+                *control_flow = ControlFlow::Exit;
+                // Bypass blocking WebView2/COM/CPAL drop deadlocks on Windows exit
+                std::process::exit(0);
+            }};
+        }
 
         match event {
             Event::WindowEvent {
@@ -3295,7 +3346,21 @@ fn main() -> wry::Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } if window_id == main_window_id => {
-                window.set_visible(false);
+                // If the tray icon is unavailable or the window is already hidden
+                // (e.g. Task Manager "End task" sending WM_CLOSE), exit cleanly instead of trapping the process.
+                if tray.is_none() || !window.is_visible() {
+                    perform_clean_exit!();
+                } else {
+                    window.set_visible(false);
+                }
+            }
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::CloseRequested,
+                ..
+            } if window_id == overlay_window_id => {
+                overlay_window.set_visible(false);
+                state.overlay_visible = false;
             }
             Event::WindowEvent {
                 window_id,
@@ -3371,18 +3436,25 @@ fn main() -> wry::Result<()> {
                     noise_floor,
                     effective_threshold,
                 } => {
-                    emit_all(
-                        &webview,
-                        &overlay_webview,
-                        &BackendEvent::AudioLevel {
+                    let main_vis = window.is_visible();
+                    let ov_vis = state.overlay_visible;
+                    if main_vis || ov_vis {
+                        let ev = BackendEvent::AudioLevel {
                             rms,
                             is_speaking,
                             vad_prob,
                             rnnoise_active,
                             noise_floor,
                             effective_threshold,
-                        },
-                    );
+                        };
+                        let script = ev.to_eval_script();
+                        if main_vis {
+                            let _ = webview.evaluate_script(&script);
+                        }
+                        if ov_vis {
+                            let _ = overlay_webview.evaluate_script(&script);
+                        }
+                    }
                 }
                 AudioEvent::CalibrationDone {
                     noise_floor,
@@ -4819,21 +4891,7 @@ fn main() -> wry::Result<()> {
                     window.set_focus();
                 }
                 TrayAction::Quit => {
-                    let _ = state.config.save_to(&state.config_path);
-                    notif_ctrl.shutdown();
-                    tts_ctrl.shutdown();
-                    if state.config.discord_tts.voicevox.stop_on_exit {
-                        tts::launcher::stop_if_started_by_us();
-                    }
-                    if state.config.stt.http_asr.stop_on_exit {
-                        stt::http_asr::stop_http_asr_if_started_by_us();
-                    }
-                    if state.config.stt.accuracy.llm.stop_on_exit {
-                        stt::llm_corrector::stop_llm_server_if_started_by_us();
-                    }
-                    audio_ctrl.shutdown();
-                    let _ = stt_tx.send(SttWorkerMsg::Shutdown);
-                    *control_flow = ControlFlow::Exit;
+                    perform_clean_exit!();
                 }
             },
             Event::UserEvent(UserEvent::Ipc(raw)) => match ClientCommand::parse(&raw) {
