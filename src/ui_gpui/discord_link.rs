@@ -459,7 +459,7 @@ impl Render for DiscordLinkTab {
                             .items_center()
                             .gap(px(4.))
                             .child("テスト遅延(秒):")
-                            .child(div().w(px(64.)).text_color(t::text()).child(input(&self.delay))),
+                            .child(div().w(px(64.)).text_color(t::text()).child(widgets::number_input("remoteDelaySec", &self.delay, widgets::NumSpec::new(Some(0.), Some(5.), 1.), None, window, cx))),
                     ),
             )
             .child(widgets::hint(

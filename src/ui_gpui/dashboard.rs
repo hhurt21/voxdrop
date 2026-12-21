@@ -21,6 +21,14 @@ use gpui_kit::{
 };
 use std::collections::HashMap;
 
+/// select の部品（Opt）から、その select のいまの値を読むための手がかり
+type SelHandle = std::rc::Rc<std::cell::RefCell<Option<gpui_kit::WeakEntity<OptSelect>>>>;
+
+thread_local! {
+    static SELECT_HANDLES: std::cell::RefCell<HashMap<gpui_kit::EntityId, SelHandle>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
 /// `<option>` 1 つ分
 #[derive(Clone)]
 pub struct Opt {
@@ -28,6 +36,9 @@ pub struct Opt {
     label: SharedString,
     /// `<optgroup>` の見出し（選べない）
     header: bool,
+    /// `<optgroup>` の中の項目（一覧で字下げする）
+    in_group: bool,
+    sel: Option<SelHandle>,
 }
 
 impl Opt {
@@ -36,6 +47,8 @@ impl Opt {
             value: value.into(),
             label: label.into(),
             header: false,
+            in_group: false,
+            sel: None,
         }
     }
     fn header(label: impl Into<SharedString>) -> Self {
@@ -44,8 +57,51 @@ impl Opt {
             value: format!("\u{0}group:{label}"),
             label,
             header: true,
+            in_group: false,
+            sel: None,
         }
     }
+}
+
+/// 項目に select の手がかりを付け、見出しの後ろの項目を「グループの中」にする
+fn bind_items(items: Vec<Opt>, handle: &SelHandle) -> SearchableVec<Opt> {
+    let mut in_group = false;
+    SearchableVec::new(
+        items
+            .into_iter()
+            .map(|mut o| {
+                if o.header {
+                    in_group = true;
+                } else {
+                    o.in_group = in_group;
+                }
+                o.sel = Some(handle.clone());
+                o
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// `<select class="input">` の状態を作る（一覧は Chromium の標準の見た目で描く）
+pub(super) fn new_opt_select<V: 'static>(
+    items: Vec<Opt>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<OptSelect> {
+    let handle: SelHandle = Default::default();
+    let list = bind_items(items, &handle);
+    let state = cx.new(|cx| SelectState::new(list, None, window, cx));
+    *handle.borrow_mut() = Some(state.downgrade());
+    SELECT_HANDLES.with(|m| m.borrow_mut().insert(state.entity_id(), handle));
+    state
+}
+
+/// select の項目を入れ替えるときの一覧（set_items に渡す）
+pub(super) fn opts_for(state: &Entity<OptSelect>, items: Vec<Opt>) -> SearchableVec<Opt> {
+    let handle = SELECT_HANDLES
+        .with(|m| m.borrow().get(&state.entity_id()).cloned())
+        .unwrap_or_default();
+    bind_items(items, &handle)
 }
 
 impl SelectItem for Opt {
@@ -59,15 +115,34 @@ impl SelectItem for Opt {
     fn disabled(&self) -> bool {
         self.header
     }
-    fn render(&self, _: &mut Window, _: &mut gpui_kit::App) -> impl IntoElement {
-        if self.header {
-            div()
-                .font_weight(FontWeight::BOLD)
-                .text_color(t::text_muted())
-                .child(self.label.clone())
+    /// 開いたときの一覧は Chromium の標準（白地・黒字・選択中とマウスの乗った行は青地に白字・
+    /// optgroup の見出しは太字・中の項目は字下げ）
+    fn render(&self, _: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
+        let selected = !self.header
+            && self
+                .sel
+                .as_ref()
+                .and_then(|h| h.borrow().clone())
+                .and_then(|w| w.upgrade())
+                .map(|st| st.read(cx).selected_value() == Some(&self.value))
+                .unwrap_or(false);
+        let fg: gpui_kit::Hsla = if selected {
+            gpui_kit::rgb(0xffffff).into()
         } else {
-            div().child(self.label.clone())
-        }
+            gpui_kit::rgb(0x000000).into()
+        };
+        // 行の余白（px 12 / py 4）を打ち消して、行全体で字の色を切り替える
+        div()
+            .mx(px(-12.))
+            .my(px(-4.))
+            .py(px(1.))
+            .pr(px(4.))
+            .pl(px(if self.in_group { 24. } else { 4. }))
+            .text_size(px(13.))
+            .text_color(fg)
+            .when(self.header, |d| d.font_weight(FontWeight::BOLD))
+            .when(!self.header, |d| d.hover(|s| s.text_color(gpui_kit::rgb(0xffffff))))
+            .child(self.label.clone())
     }
 }
 
@@ -176,48 +251,19 @@ impl Dashboard {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subs = Vec::new();
 
-        let device_select = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(vec![Opt::new("", "デフォルトマイク")]),
-                None,
-                window,
-                cx,
-            )
-        });
-        let target_select = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(vec![Opt::new("", "現在の画面（宛先未指定）")]),
-                None,
-                window,
-                cx,
-            )
-        });
-        let nc_vad_select = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(
-                    NC_VAD_OPTIONS
-                        .iter()
-                        .map(|(v, l)| Opt::new(*v, *l))
-                        .collect::<Vec<_>>(),
-                ),
-                None,
-                window,
-                cx,
-            )
-        });
-        let nc_stt_select = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(
-                    NC_STT_OPTIONS
-                        .iter()
-                        .map(|(v, l)| Opt::new(*v, *l))
-                        .collect::<Vec<_>>(),
-                ),
-                None,
-                window,
-                cx,
-            )
-        });
+        let device_select = new_opt_select(vec![Opt::new("", "デフォルトマイク")], window, cx);
+        let target_select =
+            new_opt_select(vec![Opt::new("", "現在の画面（宛先未指定）")], window, cx);
+        let nc_vad_select = new_opt_select(
+            NC_VAD_OPTIONS.iter().map(|(v, l)| Opt::new(*v, *l)).collect(),
+            window,
+            cx,
+        );
+        let nc_stt_select = new_opt_select(
+            NC_STT_OPTIONS.iter().map(|(v, l)| Opt::new(*v, *l)).collect(),
+            window,
+            cx,
+        );
 
         // select の変更（app.js の change ハンドラ）
         subs.push(cx.subscribe_in(
@@ -415,8 +461,9 @@ impl Dashboard {
             self.seen_devices_rev = devices_rev;
             let mut items = vec![Opt::new("", "デフォルトマイク")];
             items.extend(devices.iter().map(|d| Opt::new(d.clone(), d.clone())));
+            let list = opts_for(&self.device_select, items);
             self.device_select.update(cx, |s, cx| {
-                s.set_items(SearchableVec::new(items), window, cx);
+                s.set_items(list, window, cx);
                 s.set_selected_value(&selected_device, window, cx);
             });
         }
@@ -473,8 +520,9 @@ impl Dashboard {
                     ));
                 }
             }
+            let list = opts_for(&self.target_select, items);
             self.target_select.update(cx, |s, cx| {
-                s.set_items(SearchableVec::new(items), window, cx);
+                s.set_items(list, window, cx);
                 s.set_selected_value(&active_target, window, cx);
             });
         }

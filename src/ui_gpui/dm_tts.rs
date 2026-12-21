@@ -4,7 +4,9 @@
 //! 保存のタイミングは ui/app.js と同じ: チェックと select は即保存、スライダーは離したとき、
 //! 文字の入力欄は次の保存でまとめて（時間帯だけは入力欄を離れたとき / Enter で保存）。
 
-use super::dashboard::{input_select, label_value, range, Opt, OptSelect};
+use super::dashboard::{
+    input_select, label_value, new_opt_select, opts_for, range, Opt, OptSelect,
+};
 use super::fields::{join_csv, split_csv, text_of, ConfigField};
 use super::store::AppStore;
 use super::theme as t;
@@ -13,7 +15,7 @@ use crate::config::AppConfig;
 use crate::ipc::ClientCommand;
 use crate::read_schedule::ReadTimeRange;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -355,14 +357,11 @@ impl DmTtsTab {
                 .default_value("テスト読み上げです")
         });
 
-        let speaker = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(vec![Opt::new("3", "ずんだもん（ノーマル） [ID: 3]")]),
-                None,
-                window,
-                cx,
-            )
-        });
+        let speaker = new_opt_select(
+            vec![Opt::new("3", "ずんだもん（ノーマル） [ID: 3]")],
+            window,
+            cx,
+        );
         subs.push(cx.subscribe_in(
             &speaker,
             window,
@@ -518,8 +517,9 @@ impl DmTtsTab {
                     format!("話者 ID: {target}（「接続確認 / 話者更新」で一覧取得）"),
                 ));
             }
+            let list = opts_for(&self.speaker, items);
             self.speaker.update(cx, |s, cx| {
-                s.set_items(SearchableVec::new(items), window, cx);
+                s.set_items(list, window, cx);
                 s.set_selected_value(&target, window, cx);
             });
         }
@@ -810,7 +810,7 @@ impl DmTtsTab {
         )
     }
 
-    fn render_filter_card(&self, cfg: &AppConfig) -> Div {
+    fn render_filter_card(&self, cfg: &AppConfig, window: &Window, cx: &gpui_kit::App) -> Div {
         let tts = &cfg.discord_tts;
         let f = &self.fields;
         widgets::card()
@@ -862,11 +862,11 @@ impl DmTtsTab {
                 form_grid2()
                     .mt(px(12.))
                     .child(field2("読み上げテンプレート（{sender} / {message}）", input(&f[0].state)))
-                    .child(field2("最大読み上げ文字数（超過時は「以下略」）", input(&f[1].state)))
+                    .child(field2("最大読み上げ文字数（超過時は「以下略」）", widgets::number_input("ttsMaxChars", &f[1].state, widgets::NumSpec::new(Some(10.), Some(300.), 1.), None, window, cx)))
                     .child(field2("URL の置換テキスト", input(&f[2].state)))
-                    .child(field2("重複通知スキップ時間 (ms)", input(&f[3].state)))
-                    .child(field2("最大キュー件数（超過時は古い通知を破棄）", input(&f[4].state)))
-                    .child(field2("再生終了後のエコー防止余白 (ms)", input(&f[5].state)))
+                    .child(field2("重複通知スキップ時間 (ms)", widgets::number_input("ttsDedupMs", &f[3].state, widgets::NumSpec::new(Some(0.), Some(30000.), 1.), None, window, cx)))
+                    .child(field2("最大キュー件数（超過時は古い通知を破棄）", widgets::number_input("ttsMaxQueue", &f[4].state, widgets::NumSpec::new(Some(1.), Some(30.), 1.), None, window, cx)))
+                    .child(field2("再生終了後のエコー防止余白 (ms)", widgets::number_input("ttsEchoTailMs", &f[5].state, widgets::NumSpec::new(Some(0.), Some(2000.), 1.), None, window, cx)))
                     .child(field2("許可する送信者（カンマ区切り・空欄で全員）", input(&f[6].state)))
                     .child(field2("除外する送信者（カンマ区切り）", input(&f[7].state))),
             )
@@ -962,7 +962,7 @@ impl DmTtsTab {
 }
 
 impl Render for DmTtsTab {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(cfg) = self.store.read(cx).config.clone() else {
             return div();
         };
@@ -972,7 +972,7 @@ impl Render for DmTtsTab {
             .flex_col()
             .gap(px(14.))
             .child(self.render_voicevox_card(&cfg, cx))
-            .child(self.render_filter_card(&cfg))
+            .child(self.render_filter_card(&cfg, window, cx))
             .child(self.render_schedule_card(&cfg, cx))
             .when(debug, |d| d.child(self.render_debug_card(cx)))
     }

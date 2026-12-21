@@ -163,17 +163,21 @@ pub fn apply(cx: &mut App) {
         c.primary_foreground = white();
         c.slider_bar = accent();
         c.slider_thumb = accent();
-        // select のドロップダウン
-        c.popover = bg_darkest();
-        c.popover_foreground = text();
-        c.list = bg_darkest();
-        c.list_hover = nav_active();
-        c.list_active = accent();
-        c.list_active_border = accent();
-        c.accent = nav_active();
-        c.accent_foreground = text();
+        // select を開いたときの一覧。style.css は option を塗っていないので、Chromium の標準
+        // （白地・黒字、選択中とマウスの乗った行は Windows の強調色 #0078d7 に白字）に合わせる。
+        // 行の字の色は dashboard::Opt::render が持つ。
+        c.popover = rgb(0xffffff).into();
+        c.popover_foreground = rgb(0x000000).into();
+        c.list = rgb(0xffffff).into();
+        c.list_hover = rgb(0x0078d7).into();
+        c.list_active = rgb(0x0078d7).into();
+        c.list_active_border = rgb(0x0078d7).into();
+        c.accent = rgb(0x0078d7).into();
+        c.accent_foreground = rgb(0xffffff).into();
         c.scrollbar = Hsla::transparent_black();
         c.scrollbar_thumb = border();
         c.scrollbar_thumb_hover = secondary_hover();
+        // 選択中の行は accent（青地に白字）で塗る
+        theme.list.active_highlight = false;
     });
 }

@@ -357,7 +357,7 @@ impl CommandsTab {
 }
 
 impl Render for CommandsTab {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(cfg) = self.store.read(cx).config.clone() else {
             return div();
         };
@@ -384,7 +384,7 @@ impl Render for CommandsTab {
                     .child(field("宛先解除コマンド", self.editor(PhraseKey::TargetResets)))
                     .child(field(
                         "チャンネル移動後の待機時間 (ms)",
-                        widgets::input(&self.nav_delay.state),
+                        widgets::number_input("targetNavDelay", &self.nav_delay.state, widgets::NumSpec::new(Some(120.), Some(3000.), 1.), None, window, cx),
                     )),
             )
             .child(
