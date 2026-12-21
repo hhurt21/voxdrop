@@ -6,6 +6,7 @@ use crate::app_core::UiTargets;
 use crate::config::{ActivationMode, AppConfig, DiscordTarget, DiscordTargetKind, InputMode};
 use super::widgets::PillKind;
 use crate::ipc::{BackendEvent, ClientCommand, ScannedChannelDto, VoicevoxSpeakerDto};
+use crate::processor::phonetic::ImeParsedEntry;
 use gpui_kit::{Context, Task};
 use std::time::Duration;
 
@@ -125,6 +126,44 @@ pub struct ScanView {
     pub message: String,
 }
 
+/// 1 語ずつ追加する入力欄（app.js の phrase-editor）がつながる設定の一覧
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhraseKey {
+    TargetPrefixes,
+    TargetSuffixes,
+    TargetResets,
+    CmdSend,
+    CmdClearAll,
+    CmdUndo,
+    CmdNewline,
+    CmdMute,
+    CmdResume,
+}
+
+impl PhraseKey {
+    pub fn list(self, c: &mut AppConfig) -> &mut Vec<String> {
+        match self {
+            PhraseKey::TargetPrefixes => &mut c.discord_targets.switch_prefixes,
+            PhraseKey::TargetSuffixes => &mut c.discord_targets.switch_suffixes,
+            PhraseKey::TargetResets => &mut c.discord_targets.reset_phrases,
+            PhraseKey::CmdSend => &mut c.commands.send,
+            PhraseKey::CmdClearAll => &mut c.commands.clear_all,
+            PhraseKey::CmdUndo => &mut c.commands.undo,
+            PhraseKey::CmdNewline => &mut c.commands.newline,
+            PhraseKey::CmdMute => &mut c.commands.mute,
+            PhraseKey::CmdResume => &mut c.commands.resume,
+        }
+    }
+}
+
+/// IME ユーザー辞書の取り込みプレビュー（ImeDictionaryPreview）
+#[derive(Debug, Clone)]
+pub struct ImePreviewView {
+    pub ok: bool,
+    pub message: String,
+    pub entries: Vec<ImeParsedEntry>,
+}
+
 /// Mecari の状態（MecariStatus）
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MecariView {
@@ -179,6 +218,11 @@ pub struct AppStore {
     pub mecari_progress: Option<(String, u8)>,
     pub mecari_preview: String,
     pub toast_debug: Vec<(String, String)>,
+    // --- Phase 3: カスタマイズ系タブ
+    /// 1 語ずつ追加する入力欄に打ちかけの語（app.js getPhraseList は保存のたびに拾って一覧へ足す）
+    pub phrase_pending: Vec<(PhraseKey, String)>,
+    pub ime_preview: Option<ImePreviewView>,
+    pub ime_preview_rev: u64,
     next_id: u64,
     hint_task: Option<Task<()>>,
     mecari_hide_task: Option<Task<()>>,
@@ -222,6 +266,9 @@ impl AppStore {
             mecari_progress: None,
             mecari_preview: String::new(),
             toast_debug: Vec::new(),
+            phrase_pending: Vec::new(),
+            ime_preview: None,
+            ime_preview_rev: 0,
             next_id: 1,
             hint_task: None,
             mecari_hide_task: None,
@@ -296,6 +343,9 @@ impl AppStore {
     pub fn edit_config_and_save(&mut self, edit: impl FnOnce(&mut AppConfig), cx: &mut Context<Self>) {
         if let Some(cfg) = self.config.as_mut() {
             edit(cfg);
+        }
+        self.flush_pending_phrases();
+        if let Some(cfg) = self.config.as_ref() {
             let cfg = cfg.clone();
             self.send(ClientCommand::SaveConfig { config: cfg });
         }
@@ -323,7 +373,41 @@ impl AppStore {
     }
 
     /// 「設定を保存」ボタン
+    /// 画面側で設定を書き換えるだけで保存はしない（app.js で change に saveNow が付いていない部品。
+    /// 次の保存でまとめて送られる）
+    pub fn edit_config(&mut self, edit: impl FnOnce(&mut AppConfig), cx: &mut Context<Self>) {
+        if let Some(cfg) = self.config.as_mut() {
+            edit(cfg);
+        }
+        self.last_targets = UiTargets::MAIN;
+        cx.notify();
+    }
+
+    /// 1 語ずつ追加する入力欄の打ちかけの語を覚える（空なら消す）
+    pub fn set_phrase_pending(&mut self, key: PhraseKey, text: &str) {
+        self.phrase_pending.retain(|(k, _)| *k != key);
+        let text = text.trim();
+        if !text.is_empty() {
+            self.phrase_pending.push((key, text.to_string()));
+        }
+    }
+
+    /// app.js getPhraseList: 保存のときに打ちかけの語があれば一覧へ足す（すでにある語はそのまま入力欄に残る）
+    fn flush_pending_phrases(&mut self) {
+        let Some(cfg) = self.config.as_mut() else { return };
+        self.phrase_pending.retain(|(key, text)| {
+            let list = key.list(cfg);
+            if list.iter().any(|x| x == text) {
+                true
+            } else {
+                list.push(text.clone());
+                false
+            }
+        });
+    }
+
     pub fn save_now(&mut self) {
+        self.flush_pending_phrases();
         if let Some(cfg) = self.config.as_ref() {
             self.send(ClientCommand::SaveConfig { config: cfg.clone() });
         }
@@ -584,6 +668,24 @@ impl AppStore {
                         });
                     }));
                 }
+            }
+            BackendEvent::ImeDictionaryPreview {
+                ok,
+                entries,
+                message,
+                ..
+            } => {
+                if !ok {
+                    let msg = if message.is_empty() {
+                        "IME辞書解析失敗".to_string()
+                    } else {
+                        message.clone()
+                    };
+                    self.show_toast(msg, ToastLevel::Error, cx);
+                }
+                self.ime_preview = Some(ImePreviewView { ok, message, entries });
+                self.ime_preview_rev += 1;
+                self.last_targets = targets;
             }
             BackendEvent::MecariPreview { ok, kana, message, .. } => {
                 self.mecari_preview = if ok {

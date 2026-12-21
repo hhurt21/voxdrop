@@ -2,7 +2,10 @@
 //! 左: 210px サイドバー（ブランド・11 タブ・録音ボタン・宛先 / 最前面）
 //! 右: 52px トップバー（ステータスピル・右端の 4 ボタン）＋タブの中身＋右下のトースト。
 
+use super::commands::CommandsTab;
 use super::dashboard::Dashboard;
+use super::dictionary::DictionaryTab;
+use super::guard::GuardTab;
 use super::discord_link::DiscordLinkTab;
 use super::dm_tts::DmTtsTab;
 use super::targets::{ChannelsTab, FriendsTab};
@@ -22,6 +25,9 @@ pub struct MainWindow {
     friends: Entity<FriendsTab>,
     discord_link: Entity<DiscordLinkTab>,
     dm_tts: Entity<DmTtsTab>,
+    commands: Entity<CommandsTab>,
+    dictionary: Entity<DictionaryTab>,
+    guard: Entity<GuardTab>,
 }
 
 /// サイドバーの並び（セクション見出し込み、index.html と同じ順番・同じ表示名）
@@ -60,6 +66,9 @@ impl MainWindow {
         let friends = cx.new(|cx| FriendsTab::new(store.clone(), window, cx));
         let discord_link = cx.new(|cx| DiscordLinkTab::new(store.clone(), window, cx));
         let dm_tts = cx.new(|cx| DmTtsTab::new(store.clone(), window, cx));
+        let commands = cx.new(|cx| CommandsTab::new(store.clone(), window, cx));
+        let dictionary = cx.new(|cx| DictionaryTab::new(store.clone(), window, cx));
+        let guard = cx.new(|cx| GuardTab::new(store.clone(), window, cx));
         Self {
             store,
             dashboard,
@@ -67,6 +76,9 @@ impl MainWindow {
             friends,
             discord_link,
             dm_tts,
+            commands,
+            dictionary,
+            guard,
         }
     }
 
@@ -453,7 +465,10 @@ impl MainWindow {
             Tab::Friends => panel.child(self.friends.clone()).into_any_element(),
             Tab::DiscordLink => panel.child(self.discord_link.clone()).into_any_element(),
             Tab::DmTts => panel.child(self.dm_tts.clone()).into_any_element(),
-            // 残りの 6 タブは Phase 3・4 で移す
+            Tab::Commands => panel.child(self.commands.clone()).into_any_element(),
+            Tab::Dictionary => panel.child(self.dictionary.clone()).into_any_element(),
+            Tab::Guard => panel.child(self.guard.clone()).into_any_element(),
+            // 残りの 3 タブは Phase 4 で移す
             _ => panel
                 .child(widgets::empty_state(
                     "このタブは GPUI 版では準備中です（いまの版で設定できます）",

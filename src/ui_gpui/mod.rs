@@ -7,10 +7,13 @@
 //!   メイン画面（`MainWindow`）とミニ HUD（`OverlayView`）が描き直す。
 //! - 画面からの操作は `ClientCommand` を型のまま `UserEvent::Command` で送る（JSON を通さない）。
 
+mod commands;
 mod dashboard;
+mod dictionary;
 mod discord_link;
 mod dm_tts;
 mod fields;
+mod guard;
 mod main_window;
 mod overlay;
 mod store;

@@ -150,3 +150,44 @@ pub fn outer_position(hwnd: isize) -> Option<(i32, i32)> {
     unsafe { GetWindowRect(h(hwnd), &mut r).ok()? };
     Some((r.left, r.top))
 }
+
+/// `<input type="file" accept=".txt">` と同じ Windows 標準の「開く」ダイアログ（.txt とすべてのファイル）。
+/// Chromium と同じく別スレッドで開き、親の窓を指定する。キャンセルなら None。
+pub fn pick_txt_file(owner: isize) -> Option<std::path::PathBuf> {
+    use windows::core::w;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+
+    unsafe {
+        let inited = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let result = (|| -> windows::core::Result<std::path::PathBuf> {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            let specs = [
+                COMDLG_FILTERSPEC {
+                    pszName: w!("テキスト ドキュメント (*.txt)"),
+                    pszSpec: w!("*.txt"),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: w!("すべてのファイル (*.*)"),
+                    pszSpec: w!("*.*"),
+                },
+            ];
+            dialog.SetFileTypes(&specs)?;
+            dialog.SetFileTypeIndex(1)?;
+            dialog.Show(if owner != 0 { Some(h(owner)) } else { None })?;
+            let item = dialog.GetResult()?;
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = name.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(name.0 as *const core::ffi::c_void));
+            Ok(std::path::PathBuf::from(path))
+        })();
+        if inited {
+            CoUninitialize();
+        }
+        result.ok().filter(|p| !p.as_os_str().is_empty())
+    }
+}
