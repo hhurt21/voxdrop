@@ -16,6 +16,8 @@ mod config;
 mod gpu_diag;
 mod hotkey;
 mod ipc;
+mod app_core;
+mod ui_wry;
 mod notification;
 mod processor;
 mod read_schedule;
@@ -62,12 +64,7 @@ use tao::{
 use tray::{TrayAction, TrayManager, TrayState};
 use tts::queue::{TtsQueueController, TtsStatusUpdate};
 use tts::voicevox::{VoicevoxClient, VoicevoxSpeaker};
-use wry::{WebView, WebViewBuilder};
-
-const INDEX_HTML_TEMPLATE: &str = include_str!("../ui/index.html");
-const STYLE_CSS: &str = include_str!("../ui/style.css");
-const APP_JS: &str = include_str!("../ui/app.js");
-const OVERLAY_HTML: &str = include_str!("../ui/overlay.html");
+use app_core::{UiSink, UiTargets};
 
 struct BootLoadingEngine;
 impl SttEngine for BootLoadingEngine {
@@ -831,23 +828,9 @@ impl AppState {
     }
 }
 
-fn build_index_html() -> String {
-    INDEX_HTML_TEMPLATE
-        .replace("/*__STYLE_CSS__*/", STYLE_CSS)
-        .replace("/*__APP_JS__*/", APP_JS)
-}
-
-fn emit(webview: &WebView, event: &BackendEvent) {
-    let script = event.to_eval_script();
-    if let Err(err) = webview.evaluate_script(&script) {
-        eprintln!("[ipc->js error] {}", err);
-    }
-}
-
-fn emit_mecari_status(state: &AppState, tts_ctrl: &TtsQueueController, webview: &WebView) {
+fn emit_mecari_status(state: &AppState, tts_ctrl: &TtsQueueController, ui: &UiSink) {
     let st = tts_ctrl.mecari_status();
-    emit(
-        webview,
+    ui.emit(
         &BackendEvent::MecariStatus {
             installed: st.installed,
             loaded: st.loaded,
@@ -858,16 +841,8 @@ fn emit_mecari_status(state: &AppState, tts_ctrl: &TtsQueueController, webview: 
     );
 }
 
-fn emit_all(main_wv: &WebView, overlay_wv: &WebView, event: &BackendEvent) {
-    let script = event.to_eval_script();
-    let _ = main_wv.evaluate_script(&script);
-    let _ = overlay_wv.evaluate_script(&script);
-}
-
-fn clear_confirmation_ui(main_wv: &WebView, overlay_wv: &WebView) {
-    emit_all(
-        main_wv,
-        overlay_wv,
+fn clear_confirmation_ui(ui: &UiSink) {
+    ui.emit_all(
         &BackendEvent::ConfirmationPrompt {
             active: false,
             has_next: false,
@@ -1425,8 +1400,7 @@ fn start_send_countdown(
     press_enter: bool,
     action: &'static str,
     state: &mut AppState,
-    main_wv: &WebView,
-    overlay_wv: &WebView,
+    ui: &UiSink,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     if let Some(prev) = state.pending_countdown.take() {
@@ -1446,9 +1420,7 @@ fn start_send_countdown(
         cancel_flag: cancel_flag.clone(),
     });
 
-    emit_all(
-        main_wv,
-        overlay_wv,
+    ui.emit_all(
         &BackendEvent::SendCountdown {
             active: true,
             remaining_ms: total_ms,
@@ -1490,8 +1462,7 @@ fn start_send_countdown(
 
 fn cancel_send_countdown(
     state: &mut AppState,
-    main_wv: &WebView,
-    overlay_wv: &WebView,
+    ui: &UiSink,
     sound: &SoundPlayer,
     reason: &str,
 ) {
@@ -1505,9 +1476,7 @@ fn cancel_send_countdown(
     {
         state.draft_segments.push(pending.text);
         let draft = state.draft_text();
-        emit_all(
-            main_wv,
-            overlay_wv,
+        ui.emit_all(
             &BackendEvent::TranscriptUpdate {
                 text: String::new(),
                 draft,
@@ -1516,9 +1485,7 @@ fn cancel_send_countdown(
         );
     }
     sound.play(SoundKind::Cancel, &state.config.sound);
-    emit_all(
-        main_wv,
-        overlay_wv,
+    ui.emit_all(
         &BackendEvent::SendCountdown {
             active: false,
             remaining_ms: 0,
@@ -1526,9 +1493,7 @@ fn cancel_send_countdown(
             preview_text: String::new(),
         },
     );
-    emit_all(
-        main_wv,
-        overlay_wv,
+    ui.emit_all(
         &BackendEvent::CommandExecuted {
             action: "countdown_cancelled".into(),
             detail: reason.to_string(),
@@ -1613,8 +1578,7 @@ fn set_listening_state(
     state: &mut AppState,
     audio_ctrl: &AudioController,
     sound: &SoundPlayer,
-    main_wv: &WebView,
-    overlay_wv: &WebView,
+    ui: &UiSink,
     tray: &Option<TrayManager>,
 ) {
     state.listening = enabled;
@@ -1637,7 +1601,7 @@ fn set_listening_state(
     if let Some(ref t) = tray {
         t.update_state(state.tray_state(), state.overlay_visible);
     }
-    emit_all(main_wv, overlay_wv, &state.status_event());
+    ui.emit_all(&state.status_event());
 }
 
 fn toggle_panic_safe_mode(
@@ -1645,8 +1609,7 @@ fn toggle_panic_safe_mode(
     audio_ctrl: &AudioController,
     tts_ctrl: &TtsQueueController,
     sound_player: &SoundPlayer,
-    webview: &WebView,
-    overlay_webview: &WebView,
+    ui: &UiSink,
     overlay_window: &tao::window::Window,
     tray: &Option<TrayManager>,
 ) {
@@ -1658,14 +1621,12 @@ fn toggle_panic_safe_mode(
             state,
             audio_ctrl,
             sound_player,
-            webview,
-            overlay_webview,
+            ui,
             tray,
         );
         cancel_send_countdown(
             state,
-            webview,
-            overlay_webview,
+            ui,
             sound_player,
             "パニックセーフモード発動",
         );
@@ -1681,9 +1642,8 @@ fn toggle_panic_safe_mode(
         t.set_panic_mode(state.panic_mode);
         t.update_state(state.tray_state(), state.overlay_visible);
     }
-    emit_all(webview, overlay_webview, &state.status_event());
-    emit(
-        webview,
+    ui.emit_all(&state.status_event());
+    ui.emit(
         &BackendEvent::Toast {
             level: if state.panic_mode { "warn" } else { "ok" }.into(),
             message: if state.panic_mode {
@@ -1696,7 +1656,7 @@ fn toggle_panic_safe_mode(
     );
 }
 
-fn emit_stt_models(state: &AppState, webview: &WebView) {
+fn emit_stt_models(state: &AppState, ui: &UiSink) {
     let models = stt::local::list_available_ggml_models(
         &state.config.stt,
         state.runtime_dir.as_deref(),
@@ -1714,8 +1674,7 @@ fn emit_stt_models(state: &AppState, webview: &WebView) {
         state.runtime_dir.as_deref(),
     )
     .map(|p| p.display().to_string());
-    emit(
-        webview,
+    ui.emit(
         &BackendEvent::SttModels {
             models,
             selected: state.config.stt.model_file.clone(),
@@ -1727,7 +1686,7 @@ fn emit_stt_models(state: &AppState, webview: &WebView) {
     );
 }
 
-fn emit_catalog_inventory(state: &AppState, webview: &WebView) {
+fn emit_catalog_inventory(state: &AppState, ui: &UiSink) {
     let mut m_dirs = stt::local::resolve_model_search_dirs(
         &state.config.stt.model_dir,
         state.runtime_dir.as_deref(),
@@ -1750,8 +1709,7 @@ fn emit_catalog_inventory(state: &AppState, webview: &WebView) {
         &hw,
         &state.model_health_map,
     );
-    emit(
-        webview,
+    ui.emit(
         &BackendEvent::CatalogInventory {
             hardware: hw,
             items,
@@ -1767,8 +1725,7 @@ fn apply_model_auto_preset_for_state(
     state: &mut AppState,
     model_id: &str,
     audio_ctrl: &AudioController,
-    webview: &WebView,
-    overlay_webview: &WebView,
+    ui: &UiSink,
     proxy: &EventLoopProxy<UserEvent>,
 ) -> bool {
     let data_dir = state.data_dir();
@@ -1800,25 +1757,22 @@ fn apply_model_auto_preset_for_state(
         proxy.clone(),
     );
 
-    emit(
-        webview,
+    ui.emit(
         &BackendEvent::PresetAutoApplied {
             model_id: model_id.to_string(),
             summary: summary.clone(),
             can_undo: true,
         },
     );
-    emit(
-        webview,
+    ui.emit(
         &BackendEvent::ConfigLoaded {
             config: state.config.clone(),
             config_path: state.config_path.display().to_string(),
         },
     );
-    emit_all(webview, overlay_webview, &state.status_event());
-    emit_catalog_inventory(state, webview);
-    emit(
-        webview,
+    ui.emit_all(&state.status_event());
+    emit_catalog_inventory(state, ui);
+    ui.emit(
         &BackendEvent::Toast {
             level: "ok".into(),
             message: summary,
@@ -1854,8 +1808,7 @@ fn activate_registered_target(
     target: DiscordTarget,
     navigate: bool,
     state: &mut AppState,
-    main_wv: &WebView,
-    overlay_wv: &WebView,
+    ui: &UiSink,
     sound: &SoundPlayer,
     proxy: &EventLoopProxy<UserEvent>,
 ) {
@@ -1877,10 +1830,8 @@ fn activate_registered_target(
             proxy.clone(),
         );
     }
-    emit_all(main_wv, overlay_wv, &state.status_event());
-    emit_all(
-        main_wv,
-        overlay_wv,
+    ui.emit_all(&state.status_event());
+    ui.emit_all(
         &BackendEvent::CommandExecuted {
             action: "target_switch".into(),
             detail: format!("宛先を {} に確定しました（そのまま入力できます）", label),
@@ -1891,8 +1842,7 @@ fn activate_registered_target(
 fn handle_confirmation_reply(
     reply: ConfirmationReply,
     state: &mut AppState,
-    main_wv: &WebView,
-    overlay_wv: &WebView,
+    ui: &UiSink,
     tray: &Option<TrayManager>,
     sound: &SoundPlayer,
     proxy: &EventLoopProxy<UserEvent>,
@@ -1912,15 +1862,14 @@ fn handle_confirmation_reply(
             },
             ConfirmationReply::Yes,
         ) => {
-            clear_confirmation_ui(main_wv, overlay_wv);
+            clear_confirmation_ui(ui);
             let chosen = candidates[index].clone();
             let has_send = deferred_cmd == Some(VoiceCommand::Send);
             activate_registered_target(
                 chosen,
                 !has_send,
                 state,
-                main_wv,
-                overlay_wv,
+                ui,
                 sound,
                 proxy,
             );
@@ -1928,8 +1877,7 @@ fn handle_confirmation_reply(
                 deferred_text,
                 deferred_cmd,
                 state,
-                main_wv,
-                overlay_wv,
+                ui,
                 tray,
                 sound,
                 proxy,
@@ -1946,11 +1894,9 @@ fn handle_confirmation_reply(
             ConfirmationReply::Next,
         ) => {
             if candidates.len() <= 1 {
-                clear_confirmation_ui(main_wv, overlay_wv);
+                clear_confirmation_ui(ui);
                 sound.play(SoundKind::Cancel, &state.config.sound);
-                emit_all(
-                    main_wv,
-                    overlay_wv,
+                ui.emit_all(
                     &BackendEvent::CommandExecuted {
                         action: "confirm_cancel".into(),
                         detail: "宛先の確認をキャンセルしました".into(),
@@ -1976,7 +1922,7 @@ fn handle_confirmation_reply(
                 deferred_cmd,
             };
             sound.play(SoundKind::ToggleOn, &state.config.sound);
-            emit_all(main_wv, overlay_wv, &updated.prompt_event());
+            ui.emit_all(&updated.prompt_event());
             state.pending_confirm = Some(updated);
         }
         (
@@ -1990,11 +1936,9 @@ fn handle_confirmation_reply(
             ConfirmationReply::Prev,
         ) => {
             if candidates.len() <= 1 {
-                clear_confirmation_ui(main_wv, overlay_wv);
+                clear_confirmation_ui(ui);
                 sound.play(SoundKind::Cancel, &state.config.sound);
-                emit_all(
-                    main_wv,
-                    overlay_wv,
+                ui.emit_all(
                     &BackendEvent::CommandExecuted {
                         action: "confirm_cancel".into(),
                         detail: "宛先の確認をキャンセルしました".into(),
@@ -2024,15 +1968,13 @@ fn handle_confirmation_reply(
                 deferred_cmd,
             };
             sound.play(SoundKind::ToggleOn, &state.config.sound);
-            emit_all(main_wv, overlay_wv, &updated.prompt_event());
+            ui.emit_all(&updated.prompt_event());
             state.pending_confirm = Some(updated);
         }
         (PendingConfirmation::RegisteredCandidates { .. }, ConfirmationReply::Cancel) => {
-            clear_confirmation_ui(main_wv, overlay_wv);
+            clear_confirmation_ui(ui);
             sound.play(SoundKind::Cancel, &state.config.sound);
-            emit_all(
-                main_wv,
-                overlay_wv,
+            ui.emit_all(
                 &BackendEvent::CommandExecuted {
                     action: "confirm_cancel".into(),
                     detail: "宛先の確認をキャンセルしました".into(),
@@ -2048,12 +1990,12 @@ fn handle_confirmation_reply(
             },
             ConfirmationReply::Yes,
         ) => {
-            clear_confirmation_ui(main_wv, overlay_wv);
+            clear_confirmation_ui(ui);
             // Clear fixed target ID so speech goes straight into the newly opened Discord DM!
             state.config.discord_targets.active_target_id = None;
             let _ = state.config.save_to(&state.config_path);
             sound.play(SoundKind::Send, &state.config.sound);
-            emit_all(main_wv, overlay_wv, &state.status_event());
+            ui.emit_all(&state.status_event());
 
             let guard = state.config.guard.clone();
             let nav_delay = state.config.discord_targets.navigate_delay_ms;
@@ -2117,7 +2059,7 @@ fn handle_confirmation_reply(
                 deferred_cmd,
             };
             sound.play(SoundKind::ToggleOn, &state.config.sound);
-            emit_all(main_wv, overlay_wv, &updated.prompt_event());
+            ui.emit_all(&updated.prompt_event());
             state.pending_confirm = Some(updated);
         }
         (
@@ -2142,11 +2084,11 @@ fn handle_confirmation_reply(
                 deferred_cmd,
             };
             sound.play(SoundKind::ToggleOn, &state.config.sound);
-            emit_all(main_wv, overlay_wv, &updated.prompt_event());
+            ui.emit_all(&updated.prompt_event());
             state.pending_confirm = Some(updated);
         }
         (PendingConfirmation::QuickSwitcher { .. }, ConfirmationReply::Cancel) => {
-            clear_confirmation_ui(main_wv, overlay_wv);
+            clear_confirmation_ui(ui);
             sound.play(SoundKind::Cancel, &state.config.sound);
             spawn_key_async(
                 KeyAction::Escape,
@@ -2162,8 +2104,7 @@ fn execute_text_and_command(
     text: String,
     command: Option<VoiceCommand>,
     state: &mut AppState,
-    main_wv: &WebView,
-    overlay_wv: &WebView,
+    ui: &UiSink,
     tray: &Option<TrayManager>,
     sound: &SoundPlayer,
     proxy: &EventLoopProxy<UserEvent>,
@@ -2175,10 +2116,8 @@ fn execute_text_and_command(
             if let Some(ref t) = tray {
                 t.update_state(state.tray_state(), state.overlay_visible);
             }
-            emit_all(main_wv, overlay_wv, &state.status_event());
-            emit_all(
-                main_wv,
-                overlay_wv,
+            ui.emit_all(&state.status_event());
+            ui.emit_all(
                 &BackendEvent::CommandExecuted {
                     action: VoiceCommand::Mute.as_str().into(),
                     detail: "音声スリープに移行（「認識再開」で復帰）".into(),
@@ -2186,9 +2125,7 @@ fn execute_text_and_command(
             );
         }
         Some(VoiceCommand::Resume) => {
-            emit_all(
-                main_wv,
-                overlay_wv,
+            ui.emit_all(
                 &BackendEvent::CommandExecuted {
                     action: VoiceCommand::Resume.as_str().into(),
                     detail: "認識待機中です".into(),
@@ -2207,18 +2144,14 @@ fn execute_text_and_command(
             match state.config.input_mode {
                 InputMode::Draft => {
                     state.draft_segments.clear();
-                    emit_all(
-                        main_wv,
-                        overlay_wv,
+                    ui.emit_all(
                         &BackendEvent::TranscriptUpdate {
                             text: String::new(),
                             draft: String::new(),
                             is_final: true,
                         },
                     );
-                    emit_all(
-                        main_wv,
-                        overlay_wv,
+                    ui.emit_all(
                         &BackendEvent::CommandExecuted {
                             action: VoiceCommand::ClearAll.as_str().into(),
                             detail: "ドラフトを全消去しました".into(),
@@ -2249,18 +2182,14 @@ fn execute_text_and_command(
                         state.last_cancelled_raw = Some((removed.clone(), Instant::now()));
                     }
                     let draft = state.draft_text();
-                    emit_all(
-                        main_wv,
-                        overlay_wv,
+                    ui.emit_all(
                         &BackendEvent::TranscriptUpdate {
                             text: String::new(),
                             draft,
                             is_final: true,
                         },
                     );
-                    emit_all(
-                        main_wv,
-                        overlay_wv,
+                    ui.emit_all(
                         &BackendEvent::CommandExecuted {
                             action: VoiceCommand::Undo.as_str().into(),
                             detail: if removed.is_empty() {
@@ -2293,18 +2222,14 @@ fn execute_text_and_command(
                 }
                 state.append_draft("\n");
                 let draft = state.draft_text();
-                emit_all(
-                    main_wv,
-                    overlay_wv,
+                ui.emit_all(
                     &BackendEvent::TranscriptUpdate {
                         text,
                         draft,
                         is_final: true,
                     },
                 );
-                emit_all(
-                    main_wv,
-                    overlay_wv,
+                ui.emit_all(
                     &BackendEvent::CommandExecuted {
                         action: VoiceCommand::Newline.as_str().into(),
                         detail: "改行を挿入しました".into(),
@@ -2358,9 +2283,7 @@ fn execute_text_and_command(
                         },
                     });
                 });
-                emit_all(
-                    main_wv,
-                    overlay_wv,
+                ui.emit_all(
                     &BackendEvent::TranscriptUpdate {
                         text,
                         draft: state.draft_text(),
@@ -2376,9 +2299,7 @@ fn execute_text_and_command(
                 }
                 let full_text = state.draft_text();
                 state.draft_segments.clear();
-                emit_all(
-                    main_wv,
-                    overlay_wv,
+                ui.emit_all(
                     &BackendEvent::TranscriptUpdate {
                         text: full_text.clone(),
                         draft: String::new(),
@@ -2386,8 +2307,7 @@ fn execute_text_and_command(
                     },
                 );
                 if full_text.is_empty() {
-                    emit(
-                        main_wv,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "info".into(),
                             message: "送信するテキストがありません".into(),
@@ -2416,8 +2336,7 @@ fn execute_text_and_command(
                             true,
                             VoiceCommand::Send.as_str(),
                             state,
-                            main_wv,
-                            overlay_wv,
+                            ui,
                             proxy.clone(),
                         );
                         state.config.send_countdown.duration_ms = orig;
@@ -2448,9 +2367,7 @@ fn execute_text_and_command(
                 };
                 state.direct_history_lengths.clear();
                 state.last_direct_utterance.clear();
-                emit_all(
-                    main_wv,
-                    overlay_wv,
+                ui.emit_all(
                     &BackendEvent::TranscriptUpdate {
                         text: text.clone(),
                         draft: String::new(),
@@ -2466,8 +2383,7 @@ fn execute_text_and_command(
                         true,
                         VoiceCommand::Send.as_str(),
                         state,
-                        main_wv,
-                        overlay_wv,
+                        ui,
                         proxy.clone(),
                     );
                 } else {
@@ -2673,9 +2589,7 @@ fn execute_text_and_command(
                 InputMode::Draft => {
                     state.append_draft(&text);
                     let draft = state.draft_text();
-                    emit_all(
-                        main_wv,
-                        overlay_wv,
+                    ui.emit_all(
                         &BackendEvent::TranscriptUpdate {
                             text,
                             draft,
@@ -2696,9 +2610,7 @@ fn execute_text_and_command(
                     state.last_direct_utterance = text.clone();
                     state.record_sent_text(&text);
                     state.direct_history_lengths.push(paste_text.chars().count());
-                    emit_all(
-                        main_wv,
-                        overlay_wv,
+                    ui.emit_all(
                         &BackendEvent::TranscriptUpdate {
                             text,
                             draft: String::new(),
@@ -2715,8 +2627,7 @@ fn execute_text_and_command(
 fn handle_transcript(
     raw: &str,
     state: &mut AppState,
-    main_wv: &WebView,
-    overlay_wv: &WebView,
+    ui: &UiSink,
     tray: &Option<TrayManager>,
     sound: &SoundPlayer,
     proxy: &EventLoopProxy<UserEvent>,
@@ -2725,8 +2636,7 @@ fn handle_transcript(
     if state.pending_countdown.is_some() && parse_countdown_cancel(raw) {
         cancel_send_countdown(
             state,
-            main_wv,
-            overlay_wv,
+            ui,
             sound,
             "音声コマンドで送信をキャンセルしました",
         );
@@ -2737,7 +2647,7 @@ fn handle_transcript(
     //    if the user spoke a short confirmation reply; otherwise let normal dictation & commands work!
     if state.pending_confirm.is_some() {
         if let Some(reply) = parse_confirmation_reply(raw) {
-            handle_confirmation_reply(reply, state, main_wv, overlay_wv, tray, sound, proxy);
+            handle_confirmation_reply(reply, state, ui, tray, sound, proxy);
             return String::new();
         }
     }
@@ -2749,10 +2659,8 @@ fn handle_transcript(
                 SpecialVoiceAction::LockTarget => {
                     state.config.guard.target_locked = true;
                     let _ = state.config.save_to(&state.config_path);
-                    emit_all(main_wv, overlay_wv, &state.status_event());
-                    emit_all(
-                        main_wv,
-                        overlay_wv,
+                    ui.emit_all(&state.status_event());
+                    ui.emit_all(
                         &BackendEvent::CommandExecuted {
                             action: "target_lock".into(),
                             detail: "宛先をロックしました（音声での誤切替を防止）".into(),
@@ -2763,10 +2671,8 @@ fn handle_transcript(
                 SpecialVoiceAction::UnlockTarget => {
                     state.config.guard.target_locked = false;
                     let _ = state.config.save_to(&state.config_path);
-                    emit_all(main_wv, overlay_wv, &state.status_event());
-                    emit_all(
-                        main_wv,
-                        overlay_wv,
+                    ui.emit_all(&state.status_event());
+                    ui.emit_all(
                         &BackendEvent::CommandExecuted {
                             action: "target_unlock".into(),
                             detail: "宛先ロックを解除しました".into(),
@@ -2789,18 +2695,14 @@ fn handle_transcript(
                         if let Some(updated) = processor::phonetic::fuzzy_replace_segment(last, &from, &to) {
                             *last = updated.clone();
                             let draft = state.draft_text();
-                            emit_all(
-                                main_wv,
-                                overlay_wv,
+                            ui.emit_all(
                                 &BackendEvent::TranscriptUpdate {
                                     text: String::new(),
                                     draft,
                                     is_final: true,
                                 },
                             );
-                            emit_all(
-                                main_wv,
-                                overlay_wv,
+                            ui.emit_all(
                                 &BackendEvent::CommandExecuted {
                                     action: "partial_replace".into(),
                                     detail: format!("部分修正: 「{}」→「{}」", from, to),
@@ -2809,8 +2711,7 @@ fn handle_transcript(
                             return updated;
                         }
                     }
-                    emit(
-                        main_wv,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "info".into(),
                             message: format!("ドラフト内に「{}」に一致する部分が見つかりませんでした", from),
@@ -2914,8 +2815,7 @@ fn handle_transcript(
                         state.stats.save_to(&state.stats_path);
                         state.config.speech_habits.push(pair.clone());
                         let _ = state.config.save_to(&state.config_path);
-                        emit(
-                            main_wv,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "ok".into(),
                                 message: format!(
@@ -2932,7 +2832,7 @@ fn handle_transcript(
 
     if processed.target_switch.is_some() || processed.command == Some(VoiceCommand::ClearAll) {
         if state.pending_confirm.take().is_some() {
-            clear_confirmation_ui(main_wv, overlay_wv);
+            clear_confirmation_ui(ui);
         }
     }
 
@@ -2943,10 +2843,8 @@ fn handle_transcript(
             if let Some(ref t) = tray {
                 t.update_state(state.tray_state(), state.overlay_visible);
             }
-            emit_all(main_wv, overlay_wv, &state.status_event());
-            emit_all(
-                main_wv,
-                overlay_wv,
+            ui.emit_all(&state.status_event());
+            ui.emit_all(
                 &BackendEvent::CommandExecuted {
                     action: VoiceCommand::Resume.as_str().into(),
                     detail: "音声認識を再開しました".into(),
@@ -2965,10 +2863,8 @@ fn handle_transcript(
                 state.recent_sent_texts.clear();
                 let _ = state.config.save_to(&state.config_path);
                 sound.play(SoundKind::ToggleOff, &state.config.sound);
-                emit_all(main_wv, overlay_wv, &state.status_event());
-                emit_all(
-                    main_wv,
-                    overlay_wv,
+                ui.emit_all(&state.status_event());
+                ui.emit_all(
                     &BackendEvent::CommandExecuted {
                         action: "target_reset".into(),
                         detail: "宛先指定を解除しました（現在の画面へ送信）".into(),
@@ -2982,8 +2878,7 @@ fn handle_transcript(
                         target,
                         !has_send,
                         state,
-                        main_wv,
-                        overlay_wv,
+                        ui,
                         sound,
                         proxy,
                     );
@@ -2999,8 +2894,7 @@ fn handle_transcript(
                         candidates[0].clone(),
                         !has_send,
                         state,
-                        main_wv,
-                        overlay_wv,
+                        ui,
                         sound,
                         proxy,
                     );
@@ -3023,7 +2917,7 @@ fn handle_transcript(
                         deferred_cmd: processed.command,
                     };
                     sound.play(SoundKind::ToggleOn, &state.config.sound);
-                    emit_all(main_wv, overlay_wv, &pending.prompt_event());
+                    ui.emit_all(&pending.prompt_event());
                     state.pending_confirm = Some(pending);
                     return final_text;
                 } else if state.config.discord_targets.use_quick_switcher_for_unknown {
@@ -3041,12 +2935,11 @@ fn handle_transcript(
                         deferred_cmd: processed.command,
                     };
                     sound.play(SoundKind::ToggleOn, &state.config.sound);
-                    emit_all(main_wv, overlay_wv, &pending.prompt_event());
+                    ui.emit_all(&pending.prompt_event());
                     state.pending_confirm = Some(pending);
                     return final_text;
                 } else {
-                    emit(
-                        main_wv,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "info".into(),
                             message: format!("「{}」に一致する宛先が見つかりませんでした", query),
@@ -3062,8 +2955,7 @@ fn handle_transcript(
         processed.text,
         processed.command,
         state,
-        main_wv,
-        overlay_wv,
+        ui,
         tray,
         sound,
         proxy,
@@ -3128,7 +3020,7 @@ fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     }
 }
 
-fn main() -> wry::Result<()> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Some(_instance_guard) = acquire_single_instance() else {
         return Ok(());
     };
@@ -3232,12 +3124,9 @@ fn main() -> wry::Result<()> {
         .expect("メインウィンドウの作成に失敗しました");
 
     let ipc_proxy = proxy.clone();
-    let webview = WebViewBuilder::new()
-        .with_html(build_index_html())
-        .with_ipc_handler(move |request| {
-            let _ = ipc_proxy.send_event(UserEvent::Ipc(request.body().to_string()));
-        })
-        .build(&window)?;
+    let main_view = ui_wry::build_main(&window, move |body| {
+        let _ = ipc_proxy.send_event(UserEvent::Ipc(body));
+    })?;
 
     // Mini HUD Overlay Window (Frameless, Transparent, Always-on-Top, Click-through toggle)
     let overlay_window = WindowBuilder::new()
@@ -3259,13 +3148,11 @@ fn main() -> wry::Result<()> {
     let _ = overlay_window.set_ignore_cursor_events(state.config.overlay.click_through);
 
     let overlay_ipc_proxy = proxy.clone();
-    let overlay_webview = WebViewBuilder::new()
-        .with_transparent(true)
-        .with_html(OVERLAY_HTML)
-        .with_ipc_handler(move |request| {
-            let _ = overlay_ipc_proxy.send_event(UserEvent::Ipc(request.body().to_string()));
-        })
-        .build(&overlay_window)?;
+    let overlay_view = ui_wry::build_overlay(&overlay_window, move |body| {
+        let _ = overlay_ipc_proxy.send_event(UserEvent::Ipc(body));
+    })?;
+    // 業務ロジックは画面の作り方を知らずに、この送信口へ BackendEvent を渡す（GPUI 移行 Phase 0）
+    let ui = ui_wry::into_sink(main_view, overlay_view);
 
     let tray_proxy = proxy.clone();
     let mut tray = match TrayManager::new(move |action| {
@@ -3385,15 +3272,14 @@ fn main() -> wry::Result<()> {
                 state.stt_engine_name = engine.name();
                 state.stt_device_name = engine.device_name();
                 let _ = stt_tx.send(SttWorkerMsg::ReloadEngine(engine));
-                emit_stt_models(&state, &webview);
-                emit_all(&webview, &overlay_webview, &state.status_event());
+                emit_stt_models(&state, &ui);
+                ui.emit_all(&state.status_event());
                 if !state.stt_ready
                     && !state.first_run_model_download
                     && needs_first_run_model(&state.config.stt, state.runtime_dir.as_deref())
                 {
                     state.first_run_model_download = true;
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "info".into(),
                             message: "初回のみ音声認識モデル（約 830 MB）をダウンロードしています。終わると自動で使えるようになります。".into(),
@@ -3407,16 +3293,14 @@ fn main() -> wry::Result<()> {
                         proxy.clone(),
                     );
                 } else if let Some(err) = error {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "error".into(),
                             message: err,
                         },
                     );
                 } else if state.stt_ready {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "ok".into(),
                             message: format!(
@@ -3447,13 +3331,13 @@ fn main() -> wry::Result<()> {
                             noise_floor,
                             effective_threshold,
                         };
-                        let script = ev.to_eval_script();
-                        if main_vis {
-                            let _ = webview.evaluate_script(&script);
-                        }
-                        if ov_vis {
-                            let _ = overlay_webview.evaluate_script(&script);
-                        }
+                        ui.emit_to(
+                            UiTargets {
+                                main: main_vis,
+                                overlay: ov_vis,
+                            },
+                            &ev,
+                        );
                     }
                 }
                 AudioEvent::CalibrationDone {
@@ -3463,15 +3347,13 @@ fn main() -> wry::Result<()> {
                     state.config.vad.threshold = (threshold * 1000.0).round() / 1000.0;
                     state.config.vad.auto_adjust = true;
                     let _ = state.config.save_to(&state.config_path);
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::ConfigLoaded {
                             config: state.config.clone(),
                             config_path: state.config_path.display().to_string(),
                         },
                     );
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "ok".into(),
                             message: format!(
@@ -3487,7 +3369,7 @@ fn main() -> wry::Result<()> {
                     if let Some(ref t) = tray {
                         t.update_state(state.tray_state(), state.overlay_visible);
                     }
-                    emit_all(&webview, &overlay_webview, &state.status_event());
+                    ui.emit_all(&state.status_event());
                 }
                 AudioEvent::SpeechCancelled => {
                     state.recognizing = false;
@@ -3495,7 +3377,7 @@ fn main() -> wry::Result<()> {
                     if let Some(ref t) = tray {
                         t.update_state(state.tray_state(), state.overlay_visible);
                     }
-                    emit_all(&webview, &overlay_webview, &state.status_event());
+                    ui.emit_all(&state.status_event());
                 }
                 AudioEvent::UtterancePreview(samples) => {
                     if !state.panic_mode && !state.sleeping && state.config.stt.accuracy.streaming_preview_enabled {
@@ -3547,7 +3429,7 @@ fn main() -> wry::Result<()> {
                                     (4.5 - sec).max(0.5)
                                 ),
                             );
-                            emit(&webview, &status_ev);
+                            ui.emit(&status_ev);
                             return;
                         }
                         let enroll_samples = std::mem::take(&mut state.speaker_enroll_buf);
@@ -3649,8 +3531,7 @@ fn main() -> wry::Result<()> {
                 AudioEvent::DeviceSwitched { from, to } => {
                     state.config.audio_device = Some(to.clone());
                     let _ = state.config.save_to(&state.config_path);
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "info".into(),
                             message: format!(
@@ -3662,8 +3543,7 @@ fn main() -> wry::Result<()> {
                     );
                 }
                 AudioEvent::Notice(message) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "info".into(),
                             message,
@@ -3678,9 +3558,8 @@ fn main() -> wry::Result<()> {
                     if let Some(ref t) = tray {
                         t.update_state(state.tray_state(), state.overlay_visible);
                     }
-                    emit_all(&webview, &overlay_webview, &state.status_event());
-                    emit(
-                        &webview,
+                    ui.emit_all(&state.status_event());
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "error".into(),
                             message: err,
@@ -3690,25 +3569,23 @@ fn main() -> wry::Result<()> {
             },
             Event::UserEvent(UserEvent::PhaseUpdate(ph)) => {
                 state.phase = ph;
-                emit_all(&webview, &overlay_webview, &state.status_event());
+                ui.emit_all(&state.status_event());
             }
             Event::UserEvent(UserEvent::StreamingPreviewReady(pv_text)) => {
                 if !state.panic_mode {
-                    emit_all(
-                        &webview,
-                        &overlay_webview,
+                    ui.emit_all(
                         &BackendEvent::StreamingPreview { draft: pv_text },
                     );
                 }
             }
             Event::UserEvent(UserEvent::LlmHealthDone(res)) => match res {
                 Ok(msg) => {
-                    emit(&webview, &BackendEvent::LlmHealthResult { ok: true, message: msg.clone() });
-                    emit(&webview, &BackendEvent::Toast { level: "ok".into(), message: msg });
+                    ui.emit(&BackendEvent::LlmHealthResult { ok: true, message: msg.clone() });
+                    ui.emit(&BackendEvent::Toast { level: "ok".into(), message: msg });
                 }
                 Err(err) => {
-                    emit(&webview, &BackendEvent::LlmHealthResult { ok: false, message: err.clone() });
-                    emit(&webview, &BackendEvent::Toast { level: "error".into(), message: err });
+                    ui.emit(&BackendEvent::LlmHealthResult { ok: false, message: err.clone() });
+                    ui.emit(&BackendEvent::Toast { level: "error".into(), message: err });
                 }
             },
             Event::UserEvent(UserEvent::LlmSampleDone {
@@ -3718,8 +3595,7 @@ fn main() -> wry::Result<()> {
                 elapsed_ms,
                 error,
             }) => {
-                emit(
-                    &webview,
+                ui.emit(
                     &BackendEvent::LlmSampleResult {
                         ok,
                         input,
@@ -3730,16 +3606,14 @@ fn main() -> wry::Result<()> {
                 );
             }
             Event::UserEvent(UserEvent::AppUpdateFound { latest_tag, url }) => {
-                emit(
-                    &webview,
+                ui.emit(
                     &BackendEvent::AppUpdateAvailable {
                         current_tag: stats::CURRENT_APP_TAG.into(),
                         latest_tag: latest_tag.clone(),
                         url,
                     },
                 );
-                emit(
-                    &webview,
+                ui.emit(
                     &BackendEvent::Toast {
                         level: "info".into(),
                         message: format!("新しいバージョン {} が公開されています", latest_tag),
@@ -3765,7 +3639,7 @@ fn main() -> wry::Result<()> {
                     if let Some(ref t) = tray {
                         t.update_state(state.tray_state(), state.overlay_visible);
                     }
-                    emit_all(&webview, &overlay_webview, &state.status_event());
+                    ui.emit_all(&state.status_event());
                     let sim_val = speaker_similarity.unwrap_or(0.0);
                     state.push_diagnostic(
                         samples_16k,
@@ -3782,14 +3656,12 @@ fn main() -> wry::Result<()> {
                         String::new(),
                         speaker_similarity,
                     );
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::DiagnosticsUpdated {
                             items: state.diagnostic_dtos(),
                         },
                     );
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "info".into(),
                             message: format!(
@@ -3810,12 +3682,12 @@ fn main() -> wry::Result<()> {
                     .stats
                     .record_utterance(&ymd, &engine_label, &device_name, infer_ms);
                 state.stats.save_to(&state.stats_path);
-                emit(&webview, &BackendEvent::StatsUpdated { summary: state.stats.summary() });
+                ui.emit(&BackendEvent::StatsUpdated { summary: state.stats.summary() });
 
                 if let Some(ref t) = tray {
                     t.update_state(state.tray_state(), state.overlay_visible);
                 }
-                emit_all(&webview, &overlay_webview, &state.status_event());
+                ui.emit_all(&state.status_event());
 
                 match result {
                     Ok(raw) => {
@@ -3839,8 +3711,7 @@ fn main() -> wry::Result<()> {
                                 "診断完了: ピーク {:.1} dBFS / 話速スコア {:.1} / 認識「{}」",
                                 peak_dbfs, tempo, trimmed
                             );
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::CalibrationWizardResult {
                                     score_note: note,
                                     recommended_vad: rec_vad,
@@ -3857,8 +3728,7 @@ fn main() -> wry::Result<()> {
                             let out = handle_transcript(
                                 &trimmed,
                                 &mut state,
-                                &webview,
-                                &overlay_webview,
+                                &ui,
                                 &tray,
                                 &sound_player,
                                 &proxy,
@@ -3880,8 +3750,7 @@ fn main() -> wry::Result<()> {
                             final_text,
                             speaker_similarity,
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::DiagnosticsUpdated {
                                 items: state.diagnostic_dtos(),
                             },
@@ -3900,14 +3769,12 @@ fn main() -> wry::Result<()> {
                             String::new(),
                             speaker_similarity,
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::DiagnosticsUpdated {
                                 items: state.diagnostic_dtos(),
                             },
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "error".into(),
                                 message: err,
@@ -3917,7 +3784,7 @@ fn main() -> wry::Result<()> {
                 }
             }
             Event::UserEvent(UserEvent::ThreeStageBenchDone(report)) => {
-                emit(&webview, &BackendEvent::ThreeStageBenchmarkResult { report });
+                ui.emit(&BackendEvent::ThreeStageBenchmarkResult { report });
             }
             Event::UserEvent(UserEvent::SpeakerEnrollDone(res)) => match res {
                 Ok(prof) => {
@@ -3928,9 +3795,8 @@ fn main() -> wry::Result<()> {
                     );
                     state.speaker_profile = Some(prof);
                     let status_ev = state.speaker_profile_status(true, msg.clone());
-                    emit(&webview, &status_ev);
-                    emit(
-                        &webview,
+                    ui.emit(&status_ev);
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "ok".into(),
                             message: msg,
@@ -3947,9 +3813,8 @@ fn main() -> wry::Result<()> {
                         .is_some(),
                         err.clone(),
                     );
-                    emit(&webview, &status_ev);
-                    emit(
-                        &webview,
+                    ui.emit(&status_ev);
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "error".into(),
                             message: err,
@@ -3966,8 +3831,7 @@ fn main() -> wry::Result<()> {
                 result,
             }) => match result {
                 Ok(text) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::AbCompareResult {
                             id,
                             ok: true,
@@ -3981,8 +3845,7 @@ fn main() -> wry::Result<()> {
                     );
                 }
                 Err(err) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::AbCompareResult {
                             id,
                             ok: false,
@@ -4004,9 +3867,7 @@ fn main() -> wry::Result<()> {
                 if let Some(ref pending) = state.pending_countdown {
                     if pending.id == id {
                         let preview: String = pending.text.chars().take(60).collect();
-                        emit_all(
-                            &webview,
-                            &overlay_webview,
+                        ui.emit_all(
                             &BackendEvent::SendCountdown {
                                 active: true,
                                 remaining_ms,
@@ -4025,9 +3886,7 @@ fn main() -> wry::Result<()> {
                     .unwrap_or(false);
                 if matches_id {
                     if let Some(pending) = state.pending_countdown.take() {
-                        emit_all(
-                            &webview,
-                            &overlay_webview,
+                        ui.emit_all(
                             &BackendEvent::SendCountdown {
                                 active: false,
                                 remaining_ms: 0,
@@ -4054,8 +3913,7 @@ fn main() -> wry::Result<()> {
                 if matches_id {
                     cancel_send_countdown(
                         &mut state,
-                        &webview,
-                        &overlay_webview,
+                        &ui,
                         &sound_player,
                         "Escキーで送信をキャンセルしました",
                     );
@@ -4068,8 +3926,7 @@ fn main() -> wry::Result<()> {
                 done,
                 ok,
             }) => {
-                emit(
-                    &webview,
+                ui.emit(
                     &BackendEvent::ModelDownloadProgress {
                         model_id: model_id.clone(),
                         progress,
@@ -4086,10 +3943,9 @@ fn main() -> wry::Result<()> {
                     state.first_run_model_download = false;
                 }
                 if done {
-                    emit_stt_models(&state, &webview);
+                    emit_stt_models(&state, &ui);
                     let err_msg = message.clone();
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: if ok { "ok" } else { "error" }.into(),
                             message,
@@ -4104,8 +3960,7 @@ fn main() -> wry::Result<()> {
                         let data_dir = state.data_dir();
                         let broken_id = model_id.clone();
                         let p = proxy.clone();
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "info".into(),
                                 message: format!(
@@ -4128,15 +3983,14 @@ fn main() -> wry::Result<()> {
                             &mut state,
                             &model_id,
                             &audio_ctrl,
-                            &webview,
-                            &overlay_webview,
+                            &ui,
                             &proxy,
                         );
                         if !preset_applied {
-                            emit_catalog_inventory(&state, &webview);
+                            emit_catalog_inventory(&state, &ui);
                         }
                     } else {
-                        emit_catalog_inventory(&state, &webview);
+                        emit_catalog_inventory(&state, &ui);
                     }
                     if first_run_done_ok && !preset_applied {
                         // 初回ダウンロードしたモデルでエンジンを読み込み直す
@@ -4161,10 +4015,9 @@ fn main() -> wry::Result<()> {
                     }
                     state.model_health_map.insert(r.model_id.clone(), r.clone());
                 }
-                emit(&webview, &BackendEvent::ModelUrlHealthUpdated { results });
-                emit_catalog_inventory(&state, &webview);
-                emit(
-                    &webview,
+                ui.emit(&BackendEvent::ModelUrlHealthUpdated { results });
+                emit_catalog_inventory(&state, &ui);
+                ui.emit(
                     &BackendEvent::Toast {
                         level: if ng_cnt > 0 { "warn" } else { "ok" }.into(),
                         message: format!(
@@ -4176,17 +4029,15 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(UserEvent::OnlineCatalogSyncDone(res)) => match res {
                 Ok((updated_urls, added_models, summary)) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::OnlineCatalogSynced {
                             updated_urls,
                             added_models,
                             summary: summary.clone(),
                         },
                     );
-                    emit_catalog_inventory(&state, &webview);
-                    emit(
-                        &webview,
+                    emit_catalog_inventory(&state, &ui);
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "ok".into(),
                             message: summary,
@@ -4194,8 +4045,7 @@ fn main() -> wry::Result<()> {
                     );
                 }
                 Err(err) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "error".into(),
                             message: err,
@@ -4205,8 +4055,7 @@ fn main() -> wry::Result<()> {
             },
             Event::UserEvent(UserEvent::ModelsDiscoveredDone(res)) => match res {
                 Ok(report) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::ModelsDiscovered {
                             ok: true,
                             added: report.added_models.clone(),
@@ -4214,10 +4063,9 @@ fn main() -> wry::Result<()> {
                             summary: report.summary.clone(),
                         },
                     );
-                    emit_catalog_inventory(&state, &webview);
-                    emit_stt_models(&state, &webview);
-                    emit(
-                        &webview,
+                    emit_catalog_inventory(&state, &ui);
+                    emit_stt_models(&state, &ui);
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "ok".into(),
                             message: report.summary,
@@ -4225,8 +4073,7 @@ fn main() -> wry::Result<()> {
                     );
                 }
                 Err(err) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::ModelsDiscovered {
                             ok: false,
                             added: Vec::new(),
@@ -4234,8 +4081,7 @@ fn main() -> wry::Result<()> {
                             summary: err.clone(),
                         },
                     );
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "error".into(),
                             message: err,
@@ -4245,15 +4091,13 @@ fn main() -> wry::Result<()> {
             },
             Event::UserEvent(UserEvent::HttpAsrHealthDone(res)) => match res {
                 Ok(msg) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::HttpAsrHealthResult {
                             ok: true,
                             message: msg.clone(),
                         },
                     );
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "ok".into(),
                             message: msg,
@@ -4261,15 +4105,13 @@ fn main() -> wry::Result<()> {
                     );
                 }
                 Err(err) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::HttpAsrHealthResult {
                             ok: false,
                             message: err.clone(),
                         },
                     );
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "error".into(),
                             message: err,
@@ -4305,8 +4147,7 @@ fn main() -> wry::Result<()> {
                             overlay_window.set_outer_position(LogicalPosition::new(x as f64, y as f64));
                         }
                         if let Some(op) = p.overlay_opacity {
-                            emit(
-                                &overlay_webview,
+                            ui.emit_overlay(
                                 &BackendEvent::OverlayStyle {
                                     opacity: op.clamp(0.2, 1.0),
                                 },
@@ -4317,8 +4158,7 @@ fn main() -> wry::Result<()> {
                             state.config.overlay.x as f64,
                             state.config.overlay.y as f64,
                         ));
-                        emit(
-                            &overlay_webview,
+                        ui.emit_overlay(
                             &BackendEvent::OverlayStyle {
                                 opacity: state.config.overlay.opacity.clamp(0.2, 1.0),
                             },
@@ -4392,8 +4232,7 @@ fn main() -> wry::Result<()> {
                         } else {
                             "電源/VRAM回復：通常STT構成へ復帰しました"
                         };
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: if state.vram_eco_offloaded || state.eco_mode_active {
                                     "warn"
@@ -4406,7 +4245,7 @@ fn main() -> wry::Result<()> {
                         );
                     }
                 }
-                emit_all(&webview, &overlay_webview, &state.status_event());
+                ui.emit_all(&state.status_event());
             }
             Event::UserEvent(UserEvent::DiscordUrlCopied {
                 url,
@@ -4414,8 +4253,7 @@ fn main() -> wry::Result<()> {
                 guild_id,
                 channel_id,
             }) => {
-                emit(
-                    &webview,
+                ui.emit(
                     &BackendEvent::DiscordUrlDetected {
                         url,
                         is_dm,
@@ -4440,8 +4278,7 @@ fn main() -> wry::Result<()> {
                         channels_dto.len(),
                         scan.friends.len()
                     );
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::DiscordScanResult {
                             ok: true,
                             active_server: scan.active_server,
@@ -4453,8 +4290,7 @@ fn main() -> wry::Result<()> {
                     );
                 }
                 Err(err) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::DiscordScanResult {
                             ok: false,
                             active_server: String::new(),
@@ -4521,15 +4357,13 @@ fn main() -> wry::Result<()> {
                         msg.push_str(" ");
                         msg.push_str(&note);
                     }
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::ConfigLoaded {
                             config: state.config.clone(),
                             config_path: state.config_path.display().to_string(),
                         },
                     );
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::DiscordBotSyncResult {
                             ok: true,
                             added_channels: added_ch,
@@ -4539,8 +4373,7 @@ fn main() -> wry::Result<()> {
                     );
                 }
                 Err(err) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::DiscordBotSyncResult {
                             ok: false,
                             added_channels: 0,
@@ -4559,9 +4392,7 @@ fn main() -> wry::Result<()> {
                     if action == "send" || action == "send_draft" {
                         sound_player.play(SoundKind::Send, &state.config.sound);
                     }
-                    emit_all(
-                        &webview,
-                        &overlay_webview,
+                    ui.emit_all(
                         &BackendEvent::CommandExecuted {
                             action,
                             detail: message,
@@ -4577,9 +4408,7 @@ fn main() -> wry::Result<()> {
                         "enter_not_sent",
                     ] {
                         if message.contains(code) {
-                            emit_all(
-                                &webview,
-                                &overlay_webview,
+                            ui.emit_all(
                                 &BackendEvent::PostSendError {
                                     code: code.into(),
                                     detail: message.clone(),
@@ -4588,8 +4417,7 @@ fn main() -> wry::Result<()> {
                             break;
                         }
                     }
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "error".into(),
                             message,
@@ -4600,8 +4428,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(UserEvent::TtsStatus(status)) => {
                 if status.is_manual_test {
                     if let Some(ref err) = status.last_error {
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "error".into(),
                                 message: format!("テスト読み上げ失敗: {}", err),
@@ -4609,8 +4436,7 @@ fn main() -> wry::Result<()> {
                         );
                     }
                 }
-                emit(
-                    &webview,
+                ui.emit(
                     &BackendEvent::TtsStatusChanged {
                         connected: status.connected,
                         speaking: status.speaking,
@@ -4644,8 +4470,7 @@ fn main() -> wry::Result<()> {
                         } else {
                             "読み上げ時間外のためスキップ"
                         };
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::ToastDebugLog {
                                 text: format!("[{}] {}: {}", tag, sender, body),
                             },
@@ -4653,7 +4478,7 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 NotificationEvent::DebugToast(line) => {
-                    emit(&webview, &BackendEvent::ToastDebugLog { text: line });
+                    ui.emit(&BackendEvent::ToastDebugLog { text: line });
                 }
             },
             Event::UserEvent(UserEvent::MecariInstallProgress {
@@ -4662,8 +4487,7 @@ fn main() -> wry::Result<()> {
                 done,
                 ok,
             }) => {
-                emit(
-                    &webview,
+                ui.emit(
                     &BackendEvent::MecariInstallProgress {
                         progress,
                         message: message.clone(),
@@ -4676,14 +4500,13 @@ fn main() -> wry::Result<()> {
                     // 入れ直したファイルを次の読み上げで読み込み直す
                     tts_ctrl.unload_mecari();
                     processor::reading_completion::clear_cache();
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: if ok { "ok" } else { "error" }.into(),
                             message,
                         },
                     );
-                    emit_mecari_status(&state, &tts_ctrl, &webview);
+                    emit_mecari_status(&state, &tts_ctrl, &ui);
                 }
             }
             Event::UserEvent(UserEvent::MecariPreviewDone {
@@ -4692,8 +4515,7 @@ fn main() -> wry::Result<()> {
                 kana,
                 message,
             }) => {
-                emit(
-                    &webview,
+                ui.emit(
                     &BackendEvent::MecariPreview {
                         ok,
                         text,
@@ -4701,12 +4523,11 @@ fn main() -> wry::Result<()> {
                         message,
                     },
                 );
-                emit_mecari_status(&state, &tts_ctrl, &webview);
+                emit_mecari_status(&state, &tts_ctrl, &ui);
             }
             Event::UserEvent(UserEvent::VoicevoxHealthDone(res)) => match res {
                 Ok(ver) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::VoicevoxHealthResult {
                             ok: true,
                             version: Some(ver.clone()),
@@ -4715,8 +4536,7 @@ fn main() -> wry::Result<()> {
                     );
                 }
                 Err(err) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::VoicevoxHealthResult {
                             ok: false,
                             version: None,
@@ -4736,8 +4556,7 @@ fn main() -> wry::Result<()> {
                             style_name: s.style_name,
                         })
                         .collect();
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::VoicevoxSpeakersResult {
                             ok: true,
                             speakers: dto,
@@ -4746,8 +4565,7 @@ fn main() -> wry::Result<()> {
                     );
                 }
                 Err(err) => {
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::VoicevoxSpeakersResult {
                             ok: false,
                             speakers: Vec::new(),
@@ -4766,8 +4584,7 @@ fn main() -> wry::Result<()> {
                         &mut state,
                         &audio_ctrl,
                         &sound_player,
-                        &webview,
-                        &overlay_webview,
+                        &ui,
                         &tray,
                     );
                 }
@@ -4781,8 +4598,7 @@ fn main() -> wry::Result<()> {
                             &mut state,
                             &audio_ctrl,
                             &sound_player,
-                            &webview,
-                            &overlay_webview,
+                            &ui,
                             &tray,
                         );
                     }
@@ -4798,8 +4614,7 @@ fn main() -> wry::Result<()> {
                             &mut state,
                             &audio_ctrl,
                             &sound_player,
-                            &webview,
-                            &overlay_webview,
+                            &ui,
                             &tray,
                         );
                     }
@@ -4807,21 +4622,17 @@ fn main() -> wry::Result<()> {
                 HotkeyAction::ClearDraft => {
                     state.draft_segments.clear();
                     if state.pending_confirm.take().is_some() {
-                        clear_confirmation_ui(&webview, &overlay_webview);
+                        clear_confirmation_ui(&ui);
                     }
                     sound_player.play(SoundKind::Cancel, &state.config.sound);
-                    emit_all(
-                        &webview,
-                        &overlay_webview,
+                    ui.emit_all(
                         &BackendEvent::TranscriptUpdate {
                             text: String::new(),
                             draft: String::new(),
                             is_final: true,
                         },
                     );
-                    emit_all(
-                        &webview,
-                        &overlay_webview,
+                    ui.emit_all(
                         &BackendEvent::CommandExecuted {
                             action: "clear_draft".into(),
                             detail: "ホットキーでドラフトを消去しました".into(),
@@ -4835,7 +4646,7 @@ fn main() -> wry::Result<()> {
                     if let Some(ref t) = tray {
                         t.update_state(state.tray_state(), state.overlay_visible);
                     }
-                    emit_all(&webview, &overlay_webview, &state.status_event());
+                    ui.emit_all(&state.status_event());
                 }
                 HotkeyAction::TogglePanicSafeMode => {
                     toggle_panic_safe_mode(
@@ -4843,8 +4654,7 @@ fn main() -> wry::Result<()> {
                         &audio_ctrl,
                         &tts_ctrl,
                         &sound_player,
-                        &webview,
-                        &overlay_webview,
+                        &ui,
                         &overlay_window,
                         &tray,
                     );
@@ -4860,8 +4670,7 @@ fn main() -> wry::Result<()> {
                         &mut state,
                         &audio_ctrl,
                         &sound_player,
-                        &webview,
-                        &overlay_webview,
+                        &ui,
                         &tray,
                     );
                 }
@@ -4872,7 +4681,7 @@ fn main() -> wry::Result<()> {
                     if let Some(ref t) = tray {
                         t.update_state(state.tray_state(), state.overlay_visible);
                     }
-                    emit_all(&webview, &overlay_webview, &state.status_event());
+                    ui.emit_all(&state.status_event());
                 }
                 TrayAction::TogglePanicSafeMode => {
                     toggle_panic_safe_mode(
@@ -4880,8 +4689,7 @@ fn main() -> wry::Result<()> {
                         &audio_ctrl,
                         &tts_ctrl,
                         &sound_player,
-                        &webview,
-                        &overlay_webview,
+                        &ui,
                         &overlay_window,
                         &tray,
                     );
@@ -4898,48 +4706,42 @@ fn main() -> wry::Result<()> {
                 Ok(cmd) => match cmd {
                     ClientCommand::GetConfig => {
                         state.config.auto_start = autostart::is_auto_start_enabled();
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::ConfigLoaded {
                                 config: state.config.clone(),
                                 config_path: state.config_path.display().to_string(),
                             },
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::DiagnosticsUpdated {
                                 items: state.diagnostic_dtos(),
                             },
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::StatsUpdated {
                                 summary: state.stats.summary(),
                             },
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::BenchmarkCasesUpdated {
                                 cases: state.bench_cases.clone(),
                             },
                         );
-                        emit_catalog_inventory(&state, &webview);
-                        emit(
-                            &overlay_webview,
+                        emit_catalog_inventory(&state, &ui);
+                        ui.emit_overlay(
                             &BackendEvent::OverlayStyle {
                                 opacity: state.config.overlay.opacity.clamp(0.2, 1.0),
                             },
                         );
-                        emit_all(&webview, &overlay_webview, &state.status_event());
+                        ui.emit_all(&state.status_event());
                         if let Some(ref pending) = state.pending_confirm {
-                            emit_all(&webview, &overlay_webview, &pending.prompt_event());
+                            ui.emit_all(&pending.prompt_event());
                         }
                         let boot_hk_warnings: Vec<String> = pending_boot_warnings.drain(..).collect();
                         for w in &boot_hk_warnings {
                             eprintln!("[hotkey] {}", w);
                         }
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::HotkeyStatus {
                                 warnings: boot_hk_warnings,
                             },
@@ -4976,8 +4778,7 @@ fn main() -> wry::Result<()> {
                         overlay_window.set_visible(state.overlay_visible);
                         let _ = overlay_window
                             .set_ignore_cursor_events(state.config.overlay.click_through);
-                        emit(
-                            &overlay_webview,
+                        ui.emit_overlay(
                             &BackendEvent::OverlayStyle {
                                 opacity: state.config.overlay.opacity.clamp(0.2, 1.0),
                             },
@@ -5035,8 +4836,7 @@ fn main() -> wry::Result<()> {
                         if autostart_changed {
                             if let Err(err) = autostart::set_auto_start(state.config.auto_start) {
                                 state.config.auto_start = autostart::is_auto_start_enabled();
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::Toast {
                                         level: "error".into(),
                                         message: err,
@@ -5062,8 +4862,7 @@ fn main() -> wry::Result<()> {
                         if hotkeys_changed {
                             if let Some(ref mut mgr) = hotkey_mgr {
                                 let warns = mgr.reload(&state.config.hotkeys);
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::HotkeyStatus {
                                         warnings: warns.clone(),
                                     },
@@ -5074,8 +4873,7 @@ fn main() -> wry::Result<()> {
                                     } else {
                                         first.clone()
                                     };
-                                    emit(
-                                        &webview,
+                                    ui.emit(
                                         &BackendEvent::Toast {
                                             level: "error".into(),
                                             message: msg,
@@ -5087,15 +4885,13 @@ fn main() -> wry::Result<()> {
 
                         match state.config.save_to(&state.config_path) {
                             Ok(()) => {
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::ConfigLoaded {
                                         config: state.config.clone(),
                                         config_path: state.config_path.display().to_string(),
                                     },
                                 );
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::ConfigSaved {
                                         ok: true,
                                         message: Some("設定を保存しました".into()),
@@ -5103,8 +4899,7 @@ fn main() -> wry::Result<()> {
                                 );
                             }
                             Err(err) => {
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::ConfigSaved {
                                         ok: false,
                                         message: Some(err),
@@ -5122,15 +4917,14 @@ fn main() -> wry::Result<()> {
                                 &mut state,
                                 &audio_ctrl,
                                 &sound_player,
-                                &webview,
-                                &overlay_webview,
+                                &ui,
                                 &tray,
                             );
                         }
                         if let Some(ref t) = tray {
                             t.update_state(state.tray_state(), state.overlay_visible);
                         }
-                        emit_all(&webview, &overlay_webview, &state.status_event());
+                        ui.emit_all(&state.status_event());
                     }
                     ClientCommand::ConfirmTargetReply { reply } => {
                         let parsed = match reply.as_str() {
@@ -5144,8 +4938,7 @@ fn main() -> wry::Result<()> {
                             handle_confirmation_reply(
                                 r,
                                 &mut state,
-                                &webview,
-                                &overlay_webview,
+                                &ui,
                                 &tray,
                                 &sound_player,
                                 &proxy,
@@ -5162,8 +4955,7 @@ fn main() -> wry::Result<()> {
                                     t,
                                     navigate,
                                     &mut state,
-                                    &webview,
-                                    &overlay_webview,
+                                    &ui,
                                     &sound_player,
                                     &proxy,
                                 );
@@ -5174,7 +4966,7 @@ fn main() -> wry::Result<()> {
                             state.recent_sent_texts.clear();
                             let _ = state.config.save_to(&state.config_path);
                             sound_player.play(SoundKind::ToggleOff, &state.config.sound);
-                            emit_all(&webview, &overlay_webview, &state.status_event());
+                            ui.emit_all(&state.status_event());
                         }
                     },
                     ClientCommand::NavigateDiscordTarget { target_id } => {
@@ -5237,8 +5029,7 @@ fn main() -> wry::Result<()> {
                         let guard = state.config.guard.clone();
                         let p = proxy.clone();
                         if delay > 0 {
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "info".into(),
                                     message: format!(
@@ -5276,8 +5067,7 @@ fn main() -> wry::Result<()> {
                             &mut state,
                             &audio_ctrl,
                             &sound_player,
-                            &webview,
-                            &overlay_webview,
+                            &ui,
                             &tray,
                         );
                     }
@@ -5285,9 +5075,8 @@ fn main() -> wry::Result<()> {
                         state.config.input_mode = mode;
                         state.last_direct_utterance.clear();
                         let _ = state.config.save_to(&state.config_path);
-                        emit_all(&webview, &overlay_webview, &state.status_event());
-                        emit(
-                            &webview,
+                        ui.emit_all(&state.status_event());
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "info".into(),
                                 message: match mode {
@@ -5300,18 +5089,14 @@ fn main() -> wry::Result<()> {
                     ClientCommand::ClearDraft => {
                         state.draft_segments.clear();
                         sound_player.play(SoundKind::Cancel, &state.config.sound);
-                        emit_all(
-                            &webview,
-                            &overlay_webview,
+                        ui.emit_all(
                             &BackendEvent::TranscriptUpdate {
                                 text: String::new(),
                                 draft: String::new(),
                                 is_final: true,
                             },
                         );
-                        emit_all(
-                            &webview,
-                            &overlay_webview,
+                        ui.emit_all(
                             &BackendEvent::CommandExecuted {
                                 action: "clear_draft".into(),
                                 detail: "ドラフトをクリアしました".into(),
@@ -5323,8 +5108,7 @@ fn main() -> wry::Result<()> {
                         if !draft.is_empty() {
                             state.draft_segments.push(draft.clone());
                         }
-                        emit(
-                            &overlay_webview,
+                        ui.emit_overlay(
                             &BackendEvent::TranscriptUpdate {
                                 text: String::new(),
                                 draft,
@@ -5335,8 +5119,7 @@ fn main() -> wry::Result<()> {
                     ClientCommand::ForceSendDraft => {
                         let text = state.draft_text();
                         if text.is_empty() {
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "info".into(),
                                     message: "送信するドラフトがありません".into(),
@@ -5345,9 +5128,7 @@ fn main() -> wry::Result<()> {
                         } else {
                             state.draft_segments.clear();
                             state.record_sent_text(&text);
-                            emit_all(
-                                &webview,
-                                &overlay_webview,
+                            ui.emit_all(
                                 &BackendEvent::TranscriptUpdate {
                                     text: text.clone(),
                                     draft: String::new(),
@@ -5362,8 +5143,7 @@ fn main() -> wry::Result<()> {
                                     true,
                                     "send_draft",
                                     &mut state,
-                                    &webview,
-                                    &overlay_webview,
+                                    &ui,
                                     proxy.clone(),
                                 );
                             } else {
@@ -5379,14 +5159,12 @@ fn main() -> wry::Result<()> {
                                 &mut state,
                                 &audio_ctrl,
                                 &sound_player,
-                                &webview,
-                                &overlay_webview,
+                                &ui,
                                 &tray,
                             );
                         }
                         audio_ctrl.calibrate_noise(2000);
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "info".into(),
                                 message: "2秒間、話さずにそのままお待ちください（環境ノイズを測定中...）".into(),
@@ -5397,8 +5175,7 @@ fn main() -> wry::Result<()> {
                         handle_transcript(
                             &text,
                             &mut state,
-                            &webview,
-                            &overlay_webview,
+                            &ui,
                             &tray,
                             &sound_player,
                             &proxy,
@@ -5408,9 +5185,8 @@ fn main() -> wry::Result<()> {
                         let (allowed, proc_name) = automation::check_target(&state.config.guard);
                         state.active_process = proc_name.clone();
                         state.target_active = allowed;
-                        emit_all(&webview, &overlay_webview, &state.status_event());
-                        emit(
-                            &webview,
+                        ui.emit_all(&state.status_event());
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: if allowed { "ok" } else { "info" }.into(),
                                 message: format!(
@@ -5434,8 +5210,7 @@ fn main() -> wry::Result<()> {
                         let nav_delay = state.config.discord_targets.navigate_delay_ms;
                         let p = proxy.clone();
                         if delay > 0 {
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "info".into(),
                                     message: format!(
@@ -5484,8 +5259,7 @@ fn main() -> wry::Result<()> {
                         let guard = state.config.guard.clone();
                         let p = proxy.clone();
                         if delay > 0 {
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "info".into(),
                                     message: format!(
@@ -5517,8 +5291,7 @@ fn main() -> wry::Result<()> {
                     }
                     ClientCommand::ListAudioDevices => {
                         let devices = list_input_devices();
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::AudioDevices {
                                 devices,
                                 selected: state.config.audio_device.clone(),
@@ -5526,15 +5299,14 @@ fn main() -> wry::Result<()> {
                         );
                     }
                     ClientCommand::ListSttModels => {
-                        emit_stt_models(&state, &webview);
+                        emit_stt_models(&state, &ui);
                     }
                     ClientCommand::ReplayUtterance { id } => {
                         if let Some(entry) = state.recent_utterances.iter().find(|u| u.id == id) {
                             let wav = stt::local::encode_wav_16k_mono(&entry.samples_16k);
                             sound_player.play_wav_bytes(wav, 1.0);
                         } else {
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "info".into(),
                                     message: "指定された音声データはメモリにありません".into(),
@@ -5618,8 +5390,7 @@ fn main() -> wry::Result<()> {
                     }
                     ClientCommand::ClearDiagnostics => {
                         state.recent_utterances.clear();
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::DiagnosticsUpdated { items: Vec::new() },
                         );
                     }
@@ -5627,8 +5398,7 @@ fn main() -> wry::Result<()> {
                         let f = from.trim().to_string();
                         let t = to.trim().to_string();
                         if f.is_empty() || t.is_empty() {
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "error".into(),
                                     message: "誤認識語句と正しい表記の両方を入力してください".into(),
@@ -5653,15 +5423,13 @@ fn main() -> wry::Result<()> {
                             let hints =
                                 build_stt_prompt_hints(&state.config, state.active_profile());
                             let _ = stt_tx.send(SttWorkerMsg::UpdatePromptHints(hints));
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::ConfigLoaded {
                                     config: state.config.clone(),
                                     config_path: state.config_path.display().to_string(),
                                 },
                             );
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "ok".into(),
                                     message: format!("辞書＆ヒントに登録しました: 「{}」→「{}」", f, t),
@@ -5672,8 +5440,7 @@ fn main() -> wry::Result<()> {
                     ClientCommand::CancelSendCountdown => {
                         cancel_send_countdown(
                             &mut state,
-                            &webview,
-                            &overlay_webview,
+                            &ui,
                             &sound_player,
                             "送信前カウントダウンを中止しました",
                         );
@@ -5784,7 +5551,7 @@ fn main() -> wry::Result<()> {
                         });
                     }
                     ClientCommand::GetCatalogInventory => {
-                        emit_catalog_inventory(&state, &webview);
+                        emit_catalog_inventory(&state, &ui);
                     }
                     ClientCommand::CheckModelUrl { model_id, test_url } => {
                         let data_dir = state.data_dir();
@@ -5837,9 +5604,8 @@ fn main() -> wry::Result<()> {
                         ) {
                             Ok(()) => {
                                 state.model_health_map.remove(&model_id);
-                                emit_catalog_inventory(&state, &webview);
-                                emit(
-                                    &webview,
+                                emit_catalog_inventory(&state, &ui);
+                                ui.emit(
                                     &BackendEvent::Toast {
                                         level: "ok".into(),
                                         message: format!("{} のURL修正を保存しました", model_id),
@@ -5847,8 +5613,7 @@ fn main() -> wry::Result<()> {
                                 );
                             }
                             Err(err) => {
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::Toast {
                                         level: "error".into(),
                                         message: err,
@@ -5861,9 +5626,8 @@ fn main() -> wry::Result<()> {
                         let data_dir = state.data_dir();
                         let _ = stt::catalog::reset_catalog_override(&data_dir, &model_id);
                         state.model_health_map.remove(&model_id);
-                        emit_catalog_inventory(&state, &webview);
-                        emit(
-                            &webview,
+                        emit_catalog_inventory(&state, &ui);
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "ok".into(),
                                 message: format!("{} のURLをデフォルトへ戻しました", model_id),
@@ -5926,18 +5690,17 @@ fn main() -> wry::Result<()> {
                             if to_download.is_empty() {
                                 for mid in ["dpdfnet-16k", "gtcrn-16k", "whisper-large-v3-q8", "qwen3-asr-0.6b-int8", "parakeet-ja-int8"] {
                                     if bundle_id == "best_accuracy" && (mid == "whisper-large-v3-q8" || mid == "dpdfnet-16k") {
-                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &webview, &overlay_webview, &proxy);
+                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &ui, &proxy);
                                     } else if bundle_id == "balanced_standard" && (mid == "qwen3-asr-0.6b-int8" || mid == "dpdfnet-16k") {
-                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &webview, &overlay_webview, &proxy);
+                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &ui, &proxy);
                                     } else if bundle_id == "lightweight_game" && (mid == "parakeet-ja-int8" || mid == "gtcrn-16k") {
-                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &webview, &overlay_webview, &proxy);
+                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &ui, &proxy);
                                     } else if bundle_id == "cpu_laptop" && (mid == "qwen3-asr-0.6b-int8" || mid == "gtcrn-16k") {
-                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &webview, &overlay_webview, &proxy);
+                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &ui, &proxy);
                                     }
                                 }
                             } else {
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::Toast {
                                         level: "info".into(),
                                         message: format!(
@@ -5996,12 +5759,10 @@ fn main() -> wry::Result<()> {
                             &mut state,
                             &model_id,
                             &audio_ctrl,
-                            &webview,
-                            &overlay_webview,
+                            &ui,
                             &proxy,
                         ) {
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "error".into(),
                                     message: format!("推奨プリセットが見つかりません: {}", model_id),
@@ -6020,17 +5781,15 @@ fn main() -> wry::Result<()> {
                                 state.runtime_dir.clone(),
                                 proxy.clone(),
                             );
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::ConfigLoaded {
                                     config: state.config.clone(),
                                     config_path: state.config_path.display().to_string(),
                                 },
                             );
-                            emit_all(&webview, &overlay_webview, &state.status_event());
-                            emit_catalog_inventory(&state, &webview);
-                            emit(
-                                &webview,
+                            ui.emit_all(&state.status_event());
+                            emit_catalog_inventory(&state, &ui);
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "ok".into(),
                                     message: "プリセット自動適用前の設定へ戻しました".into(),
@@ -6062,9 +5821,8 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                         }
-                        emit_catalog_inventory(&state, &webview);
-                        emit(
-                            &webview,
+                        emit_catalog_inventory(&state, &ui);
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "ok".into(),
                                 message: if del_count > 0 {
@@ -6150,17 +5908,15 @@ fn main() -> wry::Result<()> {
                                     state.runtime_dir.clone(),
                                     proxy.clone(),
                                 );
-                                emit_stt_models(&state, &webview);
-                                emit_catalog_inventory(&state, &webview);
-                                emit(
-                                    &webview,
+                                emit_stt_models(&state, &ui);
+                                emit_catalog_inventory(&state, &ui);
+                                ui.emit(
                                     &BackendEvent::ConfigLoaded {
                                         config: state.config.clone(),
                                         config_path: state.config_path.display().to_string(),
                                     },
                                 );
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::Toast {
                                         level: "ok".into(),
                                         message: format!(
@@ -6176,8 +5932,7 @@ fn main() -> wry::Result<()> {
                                     state.runtime_dir.clone(),
                                     proxy.clone(),
                                 );
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::Toast {
                                         level: "error".into(),
                                         message: err,
@@ -6205,16 +5960,14 @@ fn main() -> wry::Result<()> {
                             state.runtime_dir.clone(),
                             proxy.clone(),
                         );
-                        emit_catalog_inventory(&state, &webview);
-                        emit(
-                            &webview,
+                        emit_catalog_inventory(&state, &ui);
+                        ui.emit(
                             &BackendEvent::ConfigLoaded {
                                 config: state.config.clone(),
                                 config_path: state.config_path.display().to_string(),
                             },
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "ok".into(),
                                 message: format!("PC最適化構成を適用しました: {}", hw.summary_note),
@@ -6250,22 +6003,19 @@ fn main() -> wry::Result<()> {
                                         duration_sec: d.duration_sec,
                                     });
                                     stats::save_benchmark_cases(&dir, &state.bench_cases);
-                                    emit(
-                                        &webview,
+                                    ui.emit(
                                         &BackendEvent::BenchmarkCasesUpdated {
                                             cases: state.bench_cases.clone(),
                                         },
                                     );
-                                    emit(
-                                        &webview,
+                                    ui.emit(
                                         &BackendEvent::Toast {
                                             level: "ok".into(),
                                             message: "ベンチマークWAVとして保存しました".into(),
                                         },
                                     );
                                 }
-                                Err(err) => emit(
-                                    &webview,
+                                Err(err) => ui.emit(
                                     &BackendEvent::Toast {
                                         level: "error".into(),
                                         message: err,
@@ -6279,8 +6029,7 @@ fn main() -> wry::Result<()> {
                             let c = state.bench_cases.remove(pos);
                             let _ = std::fs::remove_file(&c.wav_path);
                             stats::save_benchmark_cases(&stats::bench_dir(), &state.bench_cases);
-                            emit(
-                                &webview,
+                            ui.emit(
                                 &BackendEvent::BenchmarkCasesUpdated {
                                     cases: state.bench_cases.clone(),
                                 },
@@ -6325,8 +6074,7 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         let avg = if results.is_empty() { 0.0 } else { sum_sim / results.len() as f32 };
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::BenchmarkSuiteResult {
                                 results,
                                 avg_similarity: avg,
@@ -6508,11 +6256,10 @@ fn main() -> wry::Result<()> {
                             den_opt.as_deref(),
                         ) {
                             Ok(proposal) => {
-                                emit(&webview, &BackendEvent::AutoTunerResult { proposal });
+                                ui.emit(&BackendEvent::AutoTunerResult { proposal });
                             }
                             Err(err) => {
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::Toast {
                                         level: "error".into(),
                                         message: err,
@@ -6539,15 +6286,13 @@ fn main() -> wry::Result<()> {
                             state.config.noise_cancel.room_debox_strength = debox.clamp(0.0, 1.0);
                         }
                         let _ = state.config.save_to(&state.config_path);
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::ConfigLoaded {
                                 config: state.config.clone(),
                                 config_path: state.config_path.display().to_string(),
                             },
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "ok".into(),
                                 message: "自動探索パラメータを適用しました".into(),
@@ -6585,7 +6330,7 @@ fn main() -> wry::Result<()> {
                                 message: err,
                             },
                         };
-                        emit(&webview, &ev);
+                        ui.emit(&ev);
                     }
                     ClientCommand::ImportImeEntries { entries } => {
                         let mut added = 0usize;
@@ -6609,15 +6354,13 @@ fn main() -> wry::Result<()> {
                         let _ = state.config.save_to(&state.config_path);
                         let hints = build_stt_prompt_hints(&state.config, state.active_profile());
                         let _ = stt_tx.send(SttWorkerMsg::UpdatePromptHints(hints));
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::ConfigLoaded {
                                 config: state.config.clone(),
                                 config_path: state.config_path.display().to_string(),
                             },
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "ok".into(),
                                 message: format!("IME辞書から {}件 を追加しました", added),
@@ -6625,8 +6368,7 @@ fn main() -> wry::Result<()> {
                         );
                     }
                     ClientCommand::GetNgramStatus => {
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::PersonalNgramStatus {
                                 entry_count: state.personal_ngram.entry_count(),
                                 total_tokens: state.personal_ngram.total_tokens,
@@ -6636,15 +6378,13 @@ fn main() -> wry::Result<()> {
                     ClientCommand::ClearPersonalNgram => {
                         state.personal_ngram.clear();
                         state.personal_ngram.save_to(&state.ngram_path);
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::PersonalNgramStatus {
                                 entry_count: 0,
                                 total_tokens: 0,
                             },
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "info".into(),
                                 message: "個人N-gram単語頻度キャッシュを消去しました".into(),
@@ -6663,9 +6403,8 @@ fn main() -> wry::Result<()> {
                                 false,
                                 "先に話者照合モデル (3D-Speaker ONNX) をダウンロードしてください".into(),
                             );
-                            emit(&webview, &ev);
-                            emit(
-                                &webview,
+                            ui.emit(&ev);
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "error".into(),
                                     message: "話者照合モデルが見つかりません。モデル管理から導入してください。".into(),
@@ -6681,8 +6420,7 @@ fn main() -> wry::Result<()> {
                                     &mut state,
                                     &audio_ctrl,
                                     &sound_player,
-                                    &webview,
-                                    &overlay_webview,
+                                    &ui,
                                     &tray,
                                 );
                             }
@@ -6690,9 +6428,8 @@ fn main() -> wry::Result<()> {
                                 true,
                                 "声紋登録開始: 普段の声で5秒ほど話してください…".into(),
                             );
-                            emit(&webview, &ev);
-                            emit(
-                                &webview,
+                            ui.emit(&ev);
+                            ui.emit(
                                 &BackendEvent::Toast {
                                     level: "info".into(),
                                     message: "声紋登録開始：普段の話し方で約5秒話してください".into(),
@@ -6712,9 +6449,8 @@ fn main() -> wry::Result<()> {
                         )
                         .is_some();
                         let ev = state.speaker_profile_status(model_ok, "登録済み声紋を削除しました".into());
-                        emit(&webview, &ev);
-                        emit(
-                            &webview,
+                        ui.emit(&ev);
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "info".into(),
                                 message: "登録済み声紋データを削除しました".into(),
@@ -6736,7 +6472,7 @@ fn main() -> wry::Result<()> {
                             "話者照合モデル未導入（詳細設定から導入可能）".to_string()
                         };
                         let ev = state.speaker_profile_status(model_ok, msg);
-                        emit(&webview, &ev);
+                        ui.emit(&ev);
                     }
                     ClientCommand::ApplyCalibrationResult {
                         vad_threshold,
@@ -6758,16 +6494,14 @@ fn main() -> wry::Result<()> {
                         audio_ctrl.update_vad(state.config.vad.clone());
                         audio_ctrl.update_noise_cancel(state.config.noise_cancel.clone());
                         let _ = state.config.save_to(&state.config_path);
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::ConfigLoaded {
                                 config: state.config.clone(),
                                 config_path: state.config_path.display().to_string(),
                             },
                         );
-                        emit_all(&webview, &overlay_webview, &state.status_event());
-                        emit(
-                            &webview,
+                        ui.emit_all(&state.status_event());
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "ok".into(),
                                 message: "15秒滑舌診断の推奨パラメータを適用しました".into(),
@@ -6783,13 +6517,11 @@ fn main() -> wry::Result<()> {
                                 &mut state,
                                 &audio_ctrl,
                                 &sound_player,
-                                &webview,
-                                &overlay_webview,
+                                &ui,
                                 &tray,
                             );
                         }
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "info".into(),
                                 message: "15秒滑舌診断開始：普段通りの速さで「今日は天気がいいのでDiscordで連絡します」と話してください".into(),
@@ -6802,8 +6534,7 @@ fn main() -> wry::Result<()> {
                             &audio_ctrl,
                             &tts_ctrl,
                             &sound_player,
-                            &webview,
-                            &overlay_webview,
+                            &ui,
                             &overlay_window,
                             &tray,
                         );
@@ -6811,9 +6542,8 @@ fn main() -> wry::Result<()> {
                     ClientCommand::ToggleTargetLock => {
                         state.config.guard.target_locked = !state.config.guard.target_locked;
                         let _ = state.config.save_to(&state.config_path);
-                        emit_all(&webview, &overlay_webview, &state.status_event());
-                        emit(
-                            &webview,
+                        ui.emit_all(&state.status_event());
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "ok".into(),
                                 message: if state.config.guard.target_locked {
@@ -6827,9 +6557,8 @@ fn main() -> wry::Result<()> {
                     }
                     ClientCommand::ExportBackup => {
                         match stats::export_backup_json(&state.config, &state.stats) {
-                            Ok(json) => emit(&webview, &BackendEvent::BackupExported { json }),
-                            Err(err) => emit(
-                                &webview,
+                            Ok(json) => ui.emit(&BackendEvent::BackupExported { json }),
+                            Err(err) => ui.emit(
                                 &BackendEvent::Toast {
                                     level: "error".into(),
                                     message: err,
@@ -6845,8 +6574,7 @@ fn main() -> wry::Result<()> {
                                 if let Some(ns) = new_stats {
                                     state.stats = ns;
                                     state.stats.save_to(&state.stats_path);
-                                    emit(
-                                        &webview,
+                                    ui.emit(
                                         &BackendEvent::StatsUpdated {
                                             summary: state.stats.summary(),
                                         },
@@ -6855,24 +6583,21 @@ fn main() -> wry::Result<()> {
                                 audio_ctrl.update_vad(state.config.vad.clone());
                                 audio_ctrl.update_noise_cancel(state.config.noise_cancel.clone());
                                 state.sync_guard();
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::ConfigLoaded {
                                         config: state.config.clone(),
                                         config_path: state.config_path.display().to_string(),
                                     },
                                 );
-                                emit_all(&webview, &overlay_webview, &state.status_event());
-                                emit(
-                                    &webview,
+                                ui.emit_all(&state.status_event());
+                                ui.emit(
                                     &BackendEvent::Toast {
                                         level: "ok".into(),
                                         message: "バックアップから設定・辞書を復元しました".into(),
                                     },
                                 );
                             }
-                            Err(err) => emit(
-                                &webview,
+                            Err(err) => ui.emit(
                                 &BackendEvent::Toast {
                                     level: "error".into(),
                                     message: err,
@@ -6881,8 +6606,7 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     ClientCommand::GetStats => {
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::StatsUpdated {
                                 summary: state.stats.summary(),
                             },
@@ -6891,8 +6615,7 @@ fn main() -> wry::Result<()> {
                     ClientCommand::ResetStats => {
                         state.stats = stats::StatsStore::default();
                         state.stats.save_to(&state.stats_path);
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::StatsUpdated {
                                 summary: state.stats.summary(),
                             },
@@ -6914,7 +6637,7 @@ fn main() -> wry::Result<()> {
                         if let Some(ref t) = tray {
                             t.update_state(state.tray_state(), state.overlay_visible);
                         }
-                        emit_all(&webview, &overlay_webview, &state.status_event());
+                        ui.emit_all(&state.status_event());
                     }
                     ClientCommand::SetOverlayClickThrough { click_through } => {
                         state.config.overlay.click_through = click_through;
@@ -6985,8 +6708,7 @@ fn main() -> wry::Result<()> {
                                 let path_str = path.to_string_lossy().into_owned();
                                 state.config.discord_tts.voicevox.exe_path = path_str.clone();
                                 let _ = state.config.save_to(&state.config_path);
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::VoicevoxDetectResult {
                                         found: true,
                                         path: path_str,
@@ -7000,8 +6722,7 @@ fn main() -> wry::Result<()> {
                                 );
                             }
                             None => {
-                                emit(
-                                    &webview,
+                                ui.emit(
                                     &BackendEvent::VoicevoxDetectResult {
                                         found: false,
                                         path: String::new(),
@@ -7020,7 +6741,7 @@ fn main() -> wry::Result<()> {
                         tts_ctrl.enqueue(msg, true);
                     }
                     ClientCommand::MecariGetStatus => {
-                        emit_mecari_status(&state, &tts_ctrl, &webview);
+                        emit_mecari_status(&state, &tts_ctrl, &ui);
                     }
                     ClientCommand::MecariInstall => {
                         if !state.mecari_installing {
@@ -7053,7 +6774,7 @@ fn main() -> wry::Result<()> {
                                 let _ = p.send_event(ev);
                             });
                         }
-                        emit_mecari_status(&state, &tts_ctrl, &webview);
+                        emit_mecari_status(&state, &tts_ctrl, &ui);
                     }
                     ClientCommand::MecariPreview { text } => {
                         let raw = text.trim().to_string();
@@ -7089,8 +6810,7 @@ fn main() -> wry::Result<()> {
                     }
                     ClientCommand::TtsStop => {
                         tts_ctrl.stop_and_clear();
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::TtsStatusChanged {
                                 connected: true,
                                 speaking: false,
@@ -7098,8 +6818,7 @@ fn main() -> wry::Result<()> {
                                 last_error: None,
                             },
                         );
-                        emit(
-                            &webview,
+                        ui.emit(
                             &BackendEvent::Toast {
                                 level: "info".into(),
                                 message: "読み上げを停止し、キューをクリアしました".into(),
@@ -7109,8 +6828,7 @@ fn main() -> wry::Result<()> {
                 },
                 Err(err) => {
                     eprintln!("[ipc parse error] {}", err);
-                    emit(
-                        &webview,
+                    ui.emit(
                         &BackendEvent::Toast {
                             level: "error".into(),
                             message: err,
