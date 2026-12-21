@@ -31,7 +31,7 @@ pub struct Opt {
 }
 
 impl Opt {
-    fn new(value: impl Into<String>, label: impl Into<SharedString>) -> Self {
+    pub fn new(value: impl Into<String>, label: impl Into<SharedString>) -> Self {
         Self {
             value: value.into(),
             label: label.into(),
@@ -71,7 +71,7 @@ impl SelectItem for Opt {
     }
 }
 
-type OptSelect = SelectState<SearchableVec<Opt>>;
+pub(super) type OptSelect = SelectState<SearchableVec<Opt>>;
 
 /// app.js の VAD_PRESETS
 struct VadPreset {
@@ -561,6 +561,7 @@ impl Dashboard {
             let s1 = self.store.clone();
             let s2 = self.store.clone();
             let is_dm = d.is_dm;
+            let fill = d.clone();
             out.push(
                 banner(BannerKind::Url)
                     .child(confirm_text(title, sub))
@@ -573,10 +574,21 @@ impl Dashboard {
                                 BtnKind::Primary,
                                 true,
                                 move |_, _, cx| {
-                                    // 登録フォームはフレンド / チャンネルのタブにある（Phase 2 で移す）
+                                    // app.js btnUrlApply: タブを切り替え、フォームを空にして ID を入れる
                                     s1.update(cx, |s, cx| {
                                         s.url_detect = None;
+                                        s.url_fill = Some(fill.clone());
+                                        s.url_fill_rev += 1;
                                         s.switch_tab(if is_dm { Tab::Friends } else { Tab::Channels }, cx);
+                                        s.show_toast(
+                                            if is_dm {
+                                                "DMチャンネルIDを自動入力しました！フレンド名を入れて登録してください。"
+                                            } else {
+                                                "サーバーID・チャンネルIDを自動入力しました！チャンネル名を入れて登録してください。"
+                                            },
+                                            ToastLevel::Ok,
+                                            cx,
+                                        );
                                     })
                                 },
                             ))
@@ -1460,7 +1472,7 @@ fn form_grid() -> Div {
 }
 
 /// .form-grid label（縦並び / gap 5px / 12px / muted）
-fn form_label(text: &'static str) -> Div {
+pub(super) fn form_label(text: &'static str) -> Div {
     div()
         .flex()
         .flex_col()
@@ -1482,7 +1494,7 @@ fn form_label_value(text: &'static str, value: String, unit: &'static str) -> Di
 }
 
 /// 文言 + `<strong>値</strong>` + 単位（1 行）
-fn label_value(text: &'static str, value: String, unit: &'static str) -> Div {
+pub(super) fn label_value(text: &'static str, value: String, unit: &'static str) -> Div {
     widgets::small_label()
         .flex()
         .flex_row()
@@ -1493,11 +1505,11 @@ fn label_value(text: &'static str, value: String, unit: &'static str) -> Div {
 }
 
 /// `<select class="input">`
-fn input_select(state: &Entity<OptSelect>) -> Select<SearchableVec<Opt>> {
+pub(super) fn input_select(state: &Entity<OptSelect>) -> Select<SearchableVec<Opt>> {
     Select::new(state).text_size(px(13.))
 }
 
 /// `<input type="range">`（width 100%）
-fn range(state: &Entity<SliderState>) -> Slider {
+pub(super) fn range(state: &Entity<SliderState>) -> Slider {
     Slider::new(state).w_full()
 }

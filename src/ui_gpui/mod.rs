@@ -8,9 +8,13 @@
 //! - 画面からの操作は `ClientCommand` を型のまま `UserEvent::Command` で送る（JSON を通さない）。
 
 mod dashboard;
+mod discord_link;
+mod dm_tts;
+mod fields;
 mod main_window;
 mod overlay;
 mod store;
+mod targets;
 mod theme;
 mod widgets;
 mod win32;

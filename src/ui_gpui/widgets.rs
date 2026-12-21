@@ -302,3 +302,87 @@ pub fn empty_state(text: impl Into<SharedString>) -> Div {
         .text_size(px(12.))
         .child(text.into())
 }
+
+/// .tag-badge（.green / .amber）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagKind {
+    Plain,
+    Green,
+    Amber,
+}
+
+pub fn tag_badge(text: impl Into<SharedString>, kind: TagKind) -> Div {
+    let (bg, fg): (Hsla, Hsla) = match kind {
+        TagKind::Plain => (gpui_kit::rgba(0x5865f233).into(), gpui_kit::rgb(0xc2c9ff).into()),
+        TagKind::Green => (gpui_kit::rgba(0x23a55a38).into(), gpui_kit::rgb(0x6ce59f).into()),
+        TagKind::Amber => (gpui_kit::rgba(0xf0b23233).into(), t::amber()),
+    };
+    div()
+        .flex_none()
+        .text_size(px(10.5))
+        .font_weight(FontWeight::NORMAL)
+        .py(px(1.))
+        .px(px(7.))
+        .rounded_full()
+        .bg(bg)
+        .text_color(fg)
+        .child(text.into())
+}
+
+/// .form-grid-3（3 列 / 画面幅 820px 以下は 2 列 / gap 10px 12px）
+pub fn form_grid_3(window: &Window) -> Div {
+    let cols = if window.viewport_size().width <= px(820.) { 2 } else { 3 };
+    div().grid().grid_cols(cols).gap_y(px(10.)).gap_x(px(12.))
+}
+
+/// `.form-grid-3 label`（縦並び / gap 4px / 11.5px / muted）。中の入力欄は通常の文字色に戻す
+pub fn field3(label: impl Into<SharedString>, control: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .min_w_0()
+        .text_size(px(11.5))
+        .text_color(t::text_muted())
+        .child(label.into())
+        .child(div().text_color(t::text()).text_size(px(13.)).child(control))
+}
+
+/// `<input class="input">`
+pub fn input(state: &gpui_kit::Entity<gpui_kit::component::input::InputState>) -> gpui_kit::component::input::Input {
+    gpui_kit::component::input::Input::new(state).text_size(px(13.))
+}
+
+/// 色クラスの無い `<button class="btn-sm">`（Chromium の標準ボタン: 薄い灰色・1px の枠・黒字）。
+/// disabled のときは Chromium と同じく 3 割の濃さにして押せなくする。
+pub fn native_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(2.))
+        .border_1()
+        .py(px(5.))
+        .px(px(11.))
+        .text_size(px(13.333))
+        .line_height(relative(1.15))
+        .child(label.into());
+    if disabled {
+        base.bg(gpui_kit::rgba(0xefefef4d))
+            .border_color(gpui_kit::rgba(0x7676764d))
+            .text_color(gpui_kit::rgba(0x1010104d))
+    } else {
+        base.bg(gpui_kit::rgb(0xefefef))
+            .border_color(gpui_kit::rgb(0x767676))
+            .text_color(gpui_kit::rgb(0x000000))
+            .hover(|s| s.bg(gpui_kit::rgb(0xe5e5e5)).border_color(gpui_kit::rgb(0x4f4f4f)))
+            .on_click(on_click)
+    }
+}
