@@ -9,7 +9,7 @@ use crate::config::{
     ActivationMode, ConversationPreset, DiscordTargetKind, InputMode, NoiseEngineKind,
 };
 use crate::ipc::ClientCommand;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::select::{
     SearchableVec, Select, SelectEvent, SelectItem, SelectState,
 };
@@ -835,6 +835,8 @@ impl Dashboard {
                         c.hover(|st| st.border_color(t::accent()).text_color(t::text()))
                     })
                     .child(label)
+                    .tab_index(0)
+                    .focus_visible(|s| s.shadow(widgets::focus_ring()))
                     .on_click(move |_, _, cx| {
                         let target_id = if id.is_empty() { None } else { Some(id.clone()) };
                         s.read(cx).send(ClientCommand::SelectDiscordTarget {
@@ -1199,15 +1201,18 @@ impl Dashboard {
                     .child(widgets::card_title("ドラフト（下書き）バッファ"))
                     .child(
                         widgets::row()
-                            .child(widgets::checkbox_row(
-                                "chkQuickAutoNewline",
-                                "自動改行",
-                                auto_newline,
-                                true,
-                                move |v: &bool, _, cx| {
-                                    let v = *v;
-                                    s_nl.update(cx, |s, cx| s.edit_config_and_save(|c| c.filter.auto_newline = v, cx));
-                                },
+                            .child(widgets::titled(
+                                widgets::checkbox_row(
+                                    "chkQuickAutoNewline",
+                                    "自動改行",
+                                    auto_newline,
+                                    true,
+                                    move |v: &bool, _, cx| {
+                                        let v = *v;
+                                        s_nl.update(cx, |s, cx| s.edit_config_and_save(|c| c.filter.auto_newline = v, cx));
+                                    },
+                                ),
+                                "文の区切りや話題の切り替わりで自動的に改行します",
                             ))
                             .child(widgets::button(
                                 "btnClearDraft",
@@ -1242,10 +1247,7 @@ impl Dashboard {
                 )
             })
             .child(
-                Textarea::new(&self.draft)
-                    .min_h(px(70.))
-                    .text_size(px(13.))
-                    .line_height(relative(1.5)),
+                widgets::resizable_textarea("draftBox", &self.draft),
             )
             .child(
                 widgets::row()

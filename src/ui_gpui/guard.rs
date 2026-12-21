@@ -11,10 +11,10 @@ use super::theme as t;
 use super::widgets::{self, input, rich_text, BtnKind, Seg};
 use crate::config::{AppConfig, DictionaryEntry, GameProfile, SendMethod, SpeechStyle};
 use crate::ipc::ClientCommand;
-use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::select::{SearchableVec, SelectEvent};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, relative, Context, Entity, Subscription, Window};
+use gpui_kit::{div, px, Context, Entity, Subscription, Window};
 
 const SEND_METHODS: &[(&str, &str)] = &[
     ("auto_paste", "標準: 自動貼り付け＋送信（SendInput で完全ハンズフリー）"),
@@ -712,7 +712,7 @@ impl Render for GuardTab {
                             widgets::row()
                                 .flex_none()
                                 // 文言の無い有効 / 無効のチェック
-                                .child(widgets::check_only(
+                                .child(widgets::titled(widgets::check_only(
                                     ("gp-enabled", i),
                                     gp.enabled,
                                     move |v: &bool, _, cx| {
@@ -733,7 +733,7 @@ impl Render for GuardTab {
                                             )
                                         })
                                     },
-                                ))
+                                ), "有効/無効"))
                                 .child(widgets::button(
                                     ("gp-edit", i),
                                     "編集",
@@ -796,10 +796,7 @@ impl Render for GuardTab {
                         t::text(),
                     ))
                     .child(
-                        Textarea::new(&self.gp_dict)
-                            .min_h(px(70.))
-                            .text_size(px(13.))
-                            .line_height(relative(1.5)),
+                        widgets::resizable_textarea("gpDictText", &self.gp_dict),
                     ),
             )
             .child(

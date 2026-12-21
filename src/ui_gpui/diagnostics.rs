@@ -12,7 +12,7 @@ use crate::ipc::ClientCommand;
 use crate::stats::ThreeStageBenchmarkReport;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, AnyElement, Context, Div, Entity, FontWeight, Hsla, Subscription, Window};
+use gpui_kit::{div, px, relative, Context, Div, Entity, FontWeight, Hsla, Subscription, Window};
 use std::collections::HashMap;
 
 pub(super) const AB_ENGINES: &[(&str, &str)] = &[
@@ -781,48 +781,93 @@ fn bench3_box() -> Div {
         .text_size(px(12.))
 }
 
-/// .bench3-table のマス（border 1px / padding 5px 6px / 上揃え）。隣のマスと枠を重ねる（border-collapse）
-fn cell(text: String, head: bool, tone: Option<&str>) -> AnyElement {
-    let (bg, fg): (Option<Hsla>, Option<Hsla>) = match (head, tone) {
-        (true, _) => (
-            Some(gpui_kit::rgba(0xffffff0a).into()),
-            Some(t::text_muted()),
-        ),
-        (false, Some("improved")) => (
-            Some(gpui_kit::rgba(0x23a55a29).into()),
-            Some(gpui_kit::rgb(0xb7f5cf).into()),
-        ),
-        (false, Some("regressed")) => (
-            Some(gpui_kit::rgba(0xed42452e).into()),
-            Some(gpui_kit::rgb(0xffb8b8).into()),
-        ),
-        _ => (None, None),
-    };
-    div()
-        .border_r_1()
-        .border_b_1()
-        .border_color(t::border())
-        .py(px(5.))
-        .px(px(6.))
-        .min_w_0()
-        .when_some(bg, |d, c| d.bg(c))
-        .when_some(fg, |d, c| d.text_color(c))
-        .when(head, |d| d.font_weight(FontWeight::BOLD))
-        .child(text)
-        .into_any_element()
+/// .bench3-table のマス 1 つ分
+struct Cell {
+    text: String,
+    head: bool,
+    tone: Option<String>,
 }
 
-fn table(cols: u16, cells: Vec<AnyElement>) -> Div {
+fn cell(text: String, head: bool, tone: Option<&str>) -> Cell {
+    Cell {
+        text,
+        head,
+        tone: tone.map(str::to_string),
+    }
+}
+
+/// 文字の幅のおおよそ（全角 1・半角 0.55）
+fn text_units(s: &str) -> f32 {
+    s.chars()
+        .map(|c| if (c as u32) < 0x2000 { 0.55 } else { 1.0 })
+        .sum()
+}
+
+/// 表の列の幅（table-layout: auto のように、列のいちばん長い中身の割合で分ける。1 列は 8% 以上）
+fn column_fractions(cols: usize, cells: &[Cell]) -> Vec<f32> {
+    let mut widths = vec![1f32; cols];
+    for (i, c) in cells.iter().enumerate() {
+        let w = &mut widths[i % cols];
+        *w = w.max(text_units(&c.text) + 1.0);
+    }
+    let total: f32 = widths.iter().sum();
+    let mut fr: Vec<f32> = widths.iter().map(|w| (w / total).max(0.08)).collect();
+    let sum: f32 = fr.iter().sum();
+    for f in fr.iter_mut() {
+        *f /= sum;
+    }
+    fr
+}
+
+/// .bench3-table（border-collapse / マスは border 1px・padding 5px 6px・上揃え / th は太字で薄い背景）
+fn table(cols: u16, cells: Vec<Cell>) -> Div {
+    let cols = cols as usize;
+    let fr = column_fractions(cols, &cells);
+    let mut rows: Vec<Div> = Vec::new();
+    for (i, c) in cells.into_iter().enumerate() {
+        if i % cols == 0 {
+            rows.push(div().flex().flex_row().w_full());
+        }
+        let (bg, fg): (Option<Hsla>, Option<Hsla>) = match (c.head, c.tone.as_deref()) {
+            (true, _) => (
+                Some(gpui_kit::rgba(0xffffff0a).into()),
+                Some(t::text_muted()),
+            ),
+            (false, Some("improved")) => (
+                Some(gpui_kit::rgba(0x23a55a29).into()),
+                Some(gpui_kit::rgb(0xb7f5cf).into()),
+            ),
+            (false, Some("regressed")) => (
+                Some(gpui_kit::rgba(0xed42452e).into()),
+                Some(gpui_kit::rgb(0xffb8b8).into()),
+            ),
+            _ => (None, None),
+        };
+        let el = div()
+            .w(relative(fr[i % cols]))
+            .border_r_1()
+            .border_b_1()
+            .border_color(t::border())
+            .py(px(5.))
+            .px(px(6.))
+            .min_w_0()
+            .when_some(bg, |d, c| d.bg(c))
+            .when_some(fg, |d, c| d.text_color(c))
+            .when(c.head, |d| d.font_weight(FontWeight::BOLD))
+            .child(c.text);
+        let last = rows.pop().unwrap();
+        rows.push(last.child(el));
+    }
     div()
-        .grid()
-        .grid_cols(cols)
+        .flex()
+        .flex_col()
         .w_full()
         .mt(px(8.))
         .text_size(px(11.5))
         .border_l_1()
         .border_t_1()
         .border_color(t::border())
-        .children(cells)
+        .children(rows)
 }
 
 /// app.js ThreeStageBenchmarkResult の箱（見出し + バッジ / 助言 / 集計表 / ケース別の表）
@@ -940,5 +985,24 @@ impl Render for DiagnosticsTab {
                     .child(self.render_bench_card(window, cx))
                     .child(self.render_stats_card(window, cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cell, column_fractions};
+
+    #[test]
+    fn table_columns_follow_content() {
+        let cells = vec![
+            cell("段階".into(), true, None),
+            cell("平均CER (低いほど正確)".into(), true, None),
+            cell("1. 生STT出力".into(), false, None),
+            cell("2.0%".into(), false, None),
+        ];
+        let fr = column_fractions(2, &cells);
+        assert!((fr.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        assert!(fr[1] > fr[0]);
+        assert!(fr.iter().all(|f| *f >= 0.07));
     }
 }

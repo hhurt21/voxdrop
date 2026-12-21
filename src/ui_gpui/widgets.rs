@@ -8,6 +8,32 @@ use gpui_kit::{
     Stateful, Window,
 };
 
+/// Chromium の :focus-visible の輪（Tab で移ったときだけ出る。濃い 2px の輪の外に白い 1px）
+pub fn focus_ring() -> Vec<gpui_kit::BoxShadow> {
+    let ring = |c: Hsla, spread: f32| gpui_kit::BoxShadow {
+        color: c,
+        offset: gpui_kit::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    vec![ring(gpui_kit::rgb(0x101010).into(), 2.), ring(gpui_kit::rgb(0xffffff).into(), 3.)]
+}
+
+/// `<button>` と同じく Tab で移れて、Enter / Space で押せるようにする
+pub fn tabbable(el: Stateful<Div>) -> Stateful<Div> {
+    el.tab_index(0).focus_visible(|s| s.shadow(focus_ring()))
+}
+
+/// `title="…"`（マウスを乗せると出る説明）
+pub fn titled(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    if text.is_empty() {
+        return el;
+    }
+    el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx))
+}
+
 /// .btn-primary / .btn-secondary / .btn-success / .btn-danger / .btn-warning
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BtnKind {
@@ -49,8 +75,7 @@ pub fn button(
     } else {
         FontWeight::SEMIBOLD
     };
-    div()
-        .id(id)
+    tabbable(div().id(id))
         .flex()
         .flex_none()
         .items_center()
@@ -75,8 +100,7 @@ pub fn link_button(
     label: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
+    tabbable(div().id(id))
         .text_size(px(11.5))
         .text_color(t::link())
         .hover(|s| s.text_color(t::link_hover()).underline())
@@ -188,8 +212,7 @@ pub fn segmented(
         .gap(px(3.));
     for (i, (label, active)) in items.into_iter().enumerate() {
         let on_pick = on_pick.clone();
-        let btn = div()
-            .id(ElementId::Name(format!("{id}-{i}").into()))
+        let btn = tabbable(div().id(ElementId::Name(format!("{id}-{i}").into())))
             .flex()
             .items_center()
             .justify_center()
@@ -315,6 +338,8 @@ pub fn checkbox_row(
 ) -> Stateful<Div> {
     let size = if small { 11.5 } else { 13. };
     let color = if small { t::text_muted() } else { t::text() };
+    let on_change = std::rc::Rc::new(on_change);
+    let on_row = on_change.clone();
     div()
         .id(id)
         .group(CHECK_GROUP)
@@ -325,9 +350,9 @@ pub fn checkbox_row(
         .cursor_pointer()
         .text_size(px(size))
         .text_color(color)
-        .child(native_check_box(checked, CHECK_GROUP))
+        .child(focusable_check_box(checked, on_change))
         .child(div().min_w_0().child(label.into()))
-        .on_click(move |_, window, cx| on_change(&!checked, window, cx))
+        .on_click(move |_, window, cx| on_row(&!checked, window, cx))
 }
 
 /// 文言の無い `<input type="checkbox">`
@@ -336,13 +361,38 @@ pub fn check_only(
     checked: bool,
     on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let on_change = std::rc::Rc::new(on_change);
+    let on_row = on_change.clone();
     div()
         .id(id)
         .group(CHECK_GROUP)
         .flex_none()
         .cursor_pointer()
+        .child(focusable_check_box(checked, on_change))
+        .on_click(move |_, window, cx| on_row(&!checked, window, cx))
+}
+
+/// チェックボックスの四角。Tab で移れて Space で切り替わる（Enter では切り替わらない）
+fn focusable_check_box(
+    checked: bool,
+    on_change: std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App)>,
+) -> Stateful<Div> {
+    div()
+        .id("checkbox")
+        .tab_index(0)
+        .rounded(px(2.))
+        .focus_visible(|s| s.shadow(focus_ring()))
         .child(native_check_box(checked, CHECK_GROUP))
-        .on_click(move |_, window, cx| on_change(&!checked, window, cx))
+        .on_click(move |ev, window, cx| {
+            // 四角を押したときは行（label）へ伝えない（二重に切り替わらないように）
+            cx.stop_propagation();
+            if let ClickEvent::Keyboard(k) = ev {
+                if matches!(k.button, gpui_kit::KeyboardButton::Enter) {
+                    return;
+                }
+            }
+            on_change(&!checked, window, cx)
+        })
 }
 
 /// .empty-state
@@ -433,7 +483,8 @@ pub fn native_button(
             .border_color(gpui_kit::rgba(0x7676764d))
             .text_color(gpui_kit::rgba(0x1010104d))
     } else {
-        base.bg(gpui_kit::rgb(0xefefef))
+        tabbable(base)
+            .bg(gpui_kit::rgb(0xefefef))
             .border_color(gpui_kit::rgb(0x767676))
             .text_color(gpui_kit::rgb(0x000000))
             .hover(|s| s.bg(gpui_kit::rgb(0xe5e5e5)).border_color(gpui_kit::rgb(0x4f4f4f)))
@@ -577,6 +628,18 @@ impl NumSpec {
 }
 
 const NUM_GROUP: &str = "native-number";
+/// 押し続けたときに続けて変わり始めるまで / その後の間隔（Chromium の数値欄と同じくらい）
+const SPIN_INITIAL_MS: u64 = 250;
+const SPIN_REPEAT_MS: u64 = 50;
+
+thread_local! {
+    /// 押し続けている上下ボタンの繰り返し（同時に押せるのは 1 つ）
+    static SPIN_TASK: std::cell::RefCell<Option<gpui_kit::Task<()>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn stop_spin() {
+    SPIN_TASK.with(|t| t.borrow_mut().take());
+}
 
 /// Chromium の数値入力欄の上下ボタン（マウスが乗っているか入力中だけ出る・右端 15px）
 fn spin_button(
@@ -602,15 +665,46 @@ fn spin_button(
             .line_height(relative(1.))
             .text_color(gpui_kit::rgb(0x505050))
             .child(if up { "▲" } else { "▼" })
-            .on_click(move |_, window, cx| {
-                let now = state.read(cx).value().to_string();
-                let next = spec.stepped(&now, up);
-                state.update(cx, |s, cx| {
-                    s.set_value(next, window, cx);
-                    s.focus(window, cx);
+            // Chromium と同じく押した瞬間に 1 段、押し続けると少し待ってから続けて変わる
+            .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
+                let step = {
+                    let state = state.clone();
+                    let on_commit = on_commit.clone();
+                    std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                        let now = state.read(cx).value().to_string();
+                        let next = spec.stepped(&now, up);
+                        state.update(cx, |s, cx| {
+                            s.set_value(next, window, cx);
+                            s.focus(window, cx);
+                        });
+                        if let Some(f) = on_commit.as_ref() {
+                            f(window, cx);
+                        }
+                    })
+                };
+                step(window, cx);
+                let task = window.spawn(cx, async move |cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(SPIN_INITIAL_MS))
+                        .await;
+                    loop {
+                        let step = step.clone();
+                        if cx.update(move |window, cx| step(window, cx)).is_err() {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(SPIN_REPEAT_MS))
+                            .await;
+                    }
                 });
-                if let Some(f) = on_commit.as_ref() {
-                    f(window, cx);
+                SPIN_TASK.with(|t| *t.borrow_mut() = Some(task));
+                cx.stop_propagation();
+            })
+            .on_mouse_up(gpui_kit::MouseButton::Left, |_, _, _| stop_spin())
+            .on_mouse_up_out(gpui_kit::MouseButton::Left, |_, _, _| stop_spin())
+            .on_hover(|hovered, _, _| {
+                if !*hovered {
+                    stop_spin();
                 }
             })
     };
@@ -661,6 +755,64 @@ pub fn number_input(
             }
             cx.stop_propagation();
         })
+}
+
+
+/// `.draft-area`（resize: vertical / min-height 70px）の右下のつまみで高さを変えられる `<textarea>`。
+/// 高さは窓を閉じるまで覚えておく（Chromium も再読み込みまでは同じ）。
+pub fn resizable_textarea(
+    key: &'static str,
+    state: &gpui_kit::Entity<gpui_kit::component::input::TextareaState>,
+) -> Stateful<Div> {
+    let h = TEXTAREA_HEIGHTS.with(|m| m.borrow().get(key).copied());
+    let area = gpui_kit::component::input::Textarea::new(state)
+        .text_size(px(13.))
+        .line_height(relative(1.5));
+    let area = match h {
+        Some(h) => area.h(px(h)),
+        None => area.min_h(px(70.)),
+    };
+    div()
+        .id(key)
+        .relative()
+        .child(area)
+        .child(
+            // Chromium の右下のつまみ（斜めの線）
+            div()
+                .id("resizer")
+                .absolute()
+                .right(px(1.))
+                .bottom(px(1.))
+                .size(px(12.))
+                .flex()
+                .items_end()
+                .justify_end()
+                .cursor(gpui_kit::CursorStyle::ResizeUpDown)
+                .text_size(px(9.))
+                .line_height(relative(1.))
+                .text_color(t::text_muted())
+                .child("◢")
+                .on_drag(TextareaResize(key), |_, _, _, cx| cx.new(|_| gpui_kit::EmptyView)),
+        )
+        .on_drag_move::<TextareaResize>(move |ev, window, _cx| {
+            let TextareaResize(k) = *ev.drag(_cx);
+            if k != key {
+                return;
+            }
+            let top: f32 = ev.bounds.origin.y.into();
+            let y: f32 = ev.event.position.y.into();
+            let new_h = (y - top + 6.).max(70.);
+            TEXTAREA_HEIGHTS.with(|m| m.borrow_mut().insert(key, new_h));
+            window.refresh();
+        })
+}
+
+#[derive(Clone, Copy)]
+struct TextareaResize(&'static str);
+
+thread_local! {
+    static TEXTAREA_HEIGHTS: std::cell::RefCell<std::collections::HashMap<&'static str, f32>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 #[cfg(test)]

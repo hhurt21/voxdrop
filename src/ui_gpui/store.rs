@@ -334,6 +334,8 @@ pub struct AppStore {
     pub llm_sample: Option<ResultBox>,
     pub ngram_label: String,
     pub speaker_badge: (String, PillKind),
+    /// 声紋バッジの説明（title）
+    pub speaker_title: String,
     pub hotkey_warning: String,
     pub dialog: Option<DialogView>,
     pub dialog_rev: u64,
@@ -408,6 +410,7 @@ impl AppStore {
             llm_sample: None,
             ngram_label: "N-gram: 0件".into(),
             speaker_badge: ("声紋: 未確認".into(), PillKind::Plain),
+            speaker_title: String::new(),
             hotkey_warning: String::new(),
             dialog: None,
             dialog_rev: 0,
@@ -1194,8 +1197,10 @@ impl AppStore {
                 model_installed,
                 enrolling,
                 sample_seconds,
+                message,
                 ..
             } => {
+                self.speaker_title = message;
                 self.speaker_badge = if enrolling {
                     ("声紋: 録音中...".into(), PillKind::Active)
                 } else if enrolled {

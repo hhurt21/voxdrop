@@ -37,6 +37,8 @@ pub struct MainWindow {
     settings: Entity<SettingsTab>,
     /// window.prompt の入力欄
     dialog_input: Entity<InputState>,
+    /// window.confirm は開くと OK ボタンにフォーカスが来る（Enter で OK・Esc でキャンセル）
+    dialog_ok: gpui_kit::FocusHandle,
     seen_dialog_rev: u64,
     _subs: Vec<Subscription>,
 }
@@ -98,6 +100,8 @@ impl MainWindow {
                         s.set_value(p, window, cx);
                         s.focus(window, cx);
                     });
+                } else if store.read(cx).dialog.is_some() {
+                    window.focus(&this.dialog_ok, cx);
                 }
             }
         }));
@@ -121,6 +125,7 @@ impl MainWindow {
             local_llm,
             settings,
             dialog_input,
+            dialog_ok: cx.focus_handle().tab_index(0).tab_stop(true),
             seen_dialog_rev: 0,
             _subs: subs,
         }
@@ -176,6 +181,8 @@ impl MainWindow {
                                 }
                             })
                             .child(*label)
+                            .tab_index(0)
+                            .focus_visible(|s| s.shadow(widgets::focus_ring()))
                             .on_click(move |_, _, cx| {
                                 store_h.update(cx, |s, cx| s.switch_tab(tab, cx));
                             }),
@@ -212,6 +219,8 @@ impl MainWindow {
             .cursor_pointer()
             .child(div().size(px(9.)).rounded_full().bg(listen_fg))
             .child(listen_label)
+            .tab_index(0)
+            .focus_visible(|s| s.shadow(widgets::focus_ring()))
             .on_click(move |_, _, cx| {
                 store_h.read(cx).send(ClientCommand::ToggleListening);
             });
@@ -442,19 +451,25 @@ impl MainWindow {
             .items_center()
             .gap(px(6.))
             .flex_none()
-            .child(widgets::button(
-                "btnTargetLock",
-                if st.target_locked { "🔒 宛先ロック中" } else { "🔓 宛先ロック" },
-                if st.target_locked { BtnKind::Warning } else { BtnKind::Secondary },
-                true,
-                move |_, _, cx| s1.read(cx).send(ClientCommand::ToggleTargetLock),
+            .child(widgets::titled(
+                widgets::button(
+                    "btnTargetLock",
+                    if st.target_locked { "🔒 宛先ロック中" } else { "🔓 宛先ロック" },
+                    if st.target_locked { BtnKind::Warning } else { BtnKind::Secondary },
+                    true,
+                    move |_, _, cx| s1.read(cx).send(ClientCommand::ToggleTargetLock),
+                ),
+                "音声コマンドや自動検出による宛先変更を禁止します",
             ))
-            .child(widgets::button(
-                "btnPanicMute",
-                if panic { "🛡 セーフ中 (解除)" } else { "🛡 配信セーフ" },
-                if panic { BtnKind::PanicOn } else { BtnKind::Secondary },
-                true,
-                move |_, _, cx| s2.read(cx).send(ClientCommand::TogglePanicSafeMode),
+            .child(widgets::titled(
+                widgets::button(
+                    "btnPanicMute",
+                    if panic { "🛡 セーフ中 (解除)" } else { "🛡 配信セーフ" },
+                    if panic { BtnKind::PanicOn } else { BtnKind::Secondary },
+                    true,
+                    move |_, _, cx| s2.read(cx).send(ClientCommand::TogglePanicSafeMode),
+                ),
+                "配信中の誤認識事故を防ぐため、録音停止＆機密情報をマスクします",
             ))
             .child(widgets::button(
                 "btnToggleOverlay",
@@ -574,6 +589,7 @@ impl MainWindow {
                                 .child(
                                     div()
                                         .id("js-dialog-ok")
+                                        .track_focus(&self.dialog_ok)
                                         .px(px(16.))
                                         .py(px(6.))
                                         .rounded_full()
@@ -582,6 +598,8 @@ impl MainWindow {
                                         .text_size(px(13.))
                                         .cursor_pointer()
                                         .child("OK")
+                                        .tab_index(0)
+                                        .focus_visible(|s| s.shadow(widgets::focus_ring()))
                                         .on_click(move |_, _, cx| {
                                             let text = input.read(cx).value().to_string();
                                             st_ok.update(cx, |s, cx| s.confirm_dialog(text, cx));
@@ -599,6 +617,8 @@ impl MainWindow {
                                         .text_size(px(13.))
                                         .cursor_pointer()
                                         .child("キャンセル")
+                                        .tab_index(0)
+                                        .focus_visible(|s| s.shadow(widgets::focus_ring()))
                                         .on_click(move |_, _, cx| st_cancel.update(cx, |s, cx| s.cancel_dialog(cx))),
                                 ),
                         ),
