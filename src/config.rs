@@ -769,18 +769,25 @@ impl Default for AccuracyPipelineConfig {
     }
 }
 
+fn default_haas_mode() -> String {
+    "intended".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SttConfig {
-    /// "auto" | "whisper-cpp" | "sherpa-qwen3" | "sherpa-onnx" | "local-http" | "whisper-cli" | "mock"
+    /// "auto" | "whisper-cpp" | "haas-gguf" | "sherpa-qwen3" | "sherpa-onnx" | "local-http" | "whisper-cli" | "mock"
     pub engine: String,
     pub model_dir: String,
-    /// Optional explicit GGML / ONNX model filename or subfolder (empty = auto highest-accuracy model)
+    /// Optional explicit GGML / GGUF / ONNX model filename or subfolder (empty = auto highest-accuracy model)
     pub model_file: String,
     pub cli_path: String,
     pub language: String,
     pub threads: u32,
     pub preset: ConversationPreset,
+    /// Haas-ja-v1.5 出力スタイル ("intended" = 意図ベース/句読点付き, "verbatim" = 逐語ベース)
+    #[serde(default = "default_haas_mode")]
+    pub haas_mode: String,
     pub http_asr: HttpAsrConfig,
     pub accuracy: AccuracyPipelineConfig,
 }
@@ -795,6 +802,7 @@ impl Default for SttConfig {
             language: "ja".into(),
             threads: 8,
             preset: ConversationPreset::Normal,
+            haas_mode: default_haas_mode(),
             http_asr: HttpAsrConfig::default(),
             accuracy: AccuracyPipelineConfig::default(),
         }

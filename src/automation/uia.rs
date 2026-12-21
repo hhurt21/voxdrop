@@ -557,9 +557,12 @@ pub fn get_discord_window_title(allowed_processes: &[String]) -> Option<String> 
     find_discord_window(allowed_processes).map(|(_, title)| title)
 }
 
-/// Fast native UIA `FindFirst` click for the `"メッセージ"` / `"Message"` button inside a Discord
-/// User Profile modal (~30–80ms instead of multi-second tree walking!).
-pub fn click_profile_message_button(allowed_processes: &[String], timeout_ms: u64) -> bool {
+/// Shared native UIA `FindFirst` button click helper (tries `InvokePattern` first, then screen point fallback).
+fn invoke_discord_button_by_names(
+    allowed_processes: &[String],
+    labels: &[&str],
+    timeout_ms: u64,
+) -> bool {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(200));
     while Instant::now() < deadline {
         if let Some((hwnd, _)) = find_discord_window(allowed_processes) {
@@ -579,7 +582,7 @@ pub fn click_profile_message_button(allowed_processes: &[String], timeout_ms: u6
                             UIA_ControlTypePropertyId,
                             &VARIANT::from(UIA_ButtonControlTypeId.0),
                         ) {
-                            for label in ["メッセージ", "Message"] {
+                            for &label in labels {
                                 if let Ok(name_cond) = uia.CreatePropertyCondition(
                                     UIA_NamePropertyId,
                                     &VARIANT::from(label),
@@ -635,6 +638,49 @@ pub fn click_profile_message_button(allowed_processes: &[String], timeout_ms: u6
         thread::sleep(Duration::from_millis(80));
     }
     false
+}
+
+/// Fast native UIA `FindFirst` click for the `"メッセージ"` / `"Message"` button inside a Discord
+/// User Profile modal (~30–80ms instead of multi-second tree walking!).
+pub fn click_profile_message_button(allowed_processes: &[String], timeout_ms: u64) -> bool {
+    invoke_discord_button_by_names(allowed_processes, &["メッセージ", "Message"], timeout_ms)
+}
+
+/// Clicks Discord's `"音声通話を開始"` / `"Start Voice Call"` button inside an open DM via UIA.
+pub fn click_discord_call_button(allowed_processes: &[String], timeout_ms: u64) -> bool {
+    invoke_discord_button_by_names(
+        allowed_processes,
+        &[
+            "音声通話を開始",
+            "通話を開始",
+            "電話をかける",
+            "電話に出る",
+            "通話に参加",
+            "ボイスに参加",
+            "ボイスチャットに参加",
+            "Start Voice Call",
+            "Start Call",
+            "Join Call",
+            "Join Voice",
+        ],
+        timeout_ms,
+    )
+}
+
+/// Clicks Discord's `"切断"` / `"Disconnect"` button to leave an active voice call or channel.
+pub fn click_discord_disconnect_button(allowed_processes: &[String], timeout_ms: u64) -> bool {
+    invoke_discord_button_by_names(
+        allowed_processes,
+        &[
+            "切断",
+            "通話を終了",
+            "通話から切断",
+            "ボイスチャンネルから切断",
+            "Disconnect",
+            "Leave Call",
+        ],
+        timeout_ms,
+    )
 }
 
 /// Focuses Discord's bottom message composer via UIA `SetFocus()` ONLY (no `SetCursorPos` or mouse click).

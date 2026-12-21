@@ -815,7 +815,7 @@
           <div class="card">
             <h3>合言葉・フレンド呼び出しルール</h3>
             <p class="hint">
-              例: <b>「合言葉 雑談」</b> / <b>「たろうにDM」</b> / <b>「たなかを開いて」</b>。似た名前の候補が複数ある場合は自動で「この人で合っていますか？」と確認します（<b>「はい」</b>で確定、<b>「違う・次」</b>で別の候補へ）。
+              例: <b>「合言葉 雑談」</b> / <b>「たろうにDM」</b> / <b>「たろうに電話をかけて」「たろうに通話して」</b> / <b>「雑談のボイスチャンネルに入る」「通話を切る」</b>。似た名前の候補が複数ある場合は自動で「この人で合っていますか？」と確認します（<b>「はい」</b>で確定・発信/参加、<b>「違う・次」</b>で別の候補へ）。
             </p>
             <div class="form-grid">
               <label>合言葉プレフィックス
@@ -1180,8 +1180,9 @@
             <div class="form-grid">
               <label>STT エンジン
                 <select id="sttEngine" class="input">
-                  <option value="auto">自動検出 (Whisper / Qwen3-ASR / sherpa-onnx)</option>
+                  <option value="auto">自動検出 (Haas-ja-v1.5 優先 / Whisper / sherpa)</option>
                   <option value="whisper-cpp">whisper.cpp (Vulkan GPU / CPU 常駐)</option>
+                  <option value="haas-gguf">Haas-ja-v1.5 (GGUF・日本語特化 CPU常駐)</option>
                   <option value="sherpa-qwen3">sherpa-onnx Qwen3-ASR (DirectML GPU / CPU)</option>
                   <option value="sherpa-onnx">sherpa-onnx (SenseVoice / Zipformer)</option>
                   <option value="local-http">Local HTTP ASR (llama-server / OpenAI 互換)</option>
@@ -1189,9 +1190,15 @@
                   <option value="mock">モック（テスト用）</option>
                 </select>
               </label>
-              <label>Whisper モデル選択
+              <label>モデル選択 (Whisper / Haas)
                 <select id="sttModelFile" class="input">
                   <option value="">自動（最高精度モデルを優先）</option>
+                </select>
+              </label>
+              <label>Haas 出力モード
+                <select id="haasMode" class="input">
+                  <option value="intended">意図ベース（フィラー除去・句読点付き）</option>
+                  <option value="verbatim">逐語ベース（言ったまま）</option>
                 </select>
               </label>
               <label>モデルディレクトリ
@@ -1341,6 +1348,7 @@
                 <select id="secondaryEngine" class="input">
                   <option value="sherpa-qwen3">sherpa-onnx Qwen3-ASR (DirectML/CPU)</option>
                   <option value="whisper-cpp">whisper.cpp (Vulkan/CPU)</option>
+                  <option value="haas-gguf">Haas-ja-v1.5 (GGUF/CPU)</option>
                   <option value="sherpa-onnx">sherpa-onnx (SenseVoice/Zipformer)</option>
                   <option value="local-http">Local HTTP ASR</option>
                 </select>
@@ -1515,6 +1523,7 @@
               <label class="small-label">A/B比較エンジン:
                 <select id="abEngine" class="input" style="width: auto">
                   <option value="whisper-cpp">whisper.cpp (Vulkan/CPU)</option>
+                  <option value="haas-gguf">Haas-ja-v1.5 (GGUF/CPU)</option>
                   <option value="sherpa-qwen3">sherpa-onnx Qwen3-ASR (DirectML/CPU)</option>
                   <option value="sherpa-onnx">sherpa-onnx (SenseVoice/Zipformer)</option>
                   <option value="local-http">Local HTTP ASR</option>

@@ -535,6 +535,23 @@ pub fn sync_online_catalog_winhttp(
     let raw = crate::stt::downloader::fetch_https_text_winhttp(trimmed, true)?;
     let manifest = parse_and_validate_manifest(&raw)?;
 
+    let embedded_updated = parse_and_validate_manifest(include_str!("../../models_catalog.json"))
+        .map(|m| m.updated_at)
+        .unwrap_or_default();
+    if !embedded_updated.is_empty()
+        && !manifest.updated_at.trim().is_empty()
+        && manifest.updated_at.as_str() < embedded_updated.as_str()
+    {
+        return Ok((
+            0,
+            0,
+            format!(
+                "アプリ内蔵のモデルカタログ ({}) が最新です（オンライン版: {}）",
+                embedded_updated, manifest.updated_at
+            ),
+        ));
+    }
+
     let before = load_merged_catalog(data_dir);
     let mut updated_urls = 0usize;
     let mut added_models = 0usize;
@@ -1265,6 +1282,16 @@ pub fn apply_preset_with_snapshot(
                     cfg.stt.engine = "sherpa-onnx".into();
                     cfg.stt.model_file.clear();
                 }
+                "haas-ja-v1.5-q4k" | "haas-ja-v1.5-q8" => {
+                    cfg.stt.engine = "haas-gguf".into();
+                    if let Some(matched) = find_matched_path(models_dir, e) {
+                        if let Some(fname) = matched.file_name().and_then(|s| s.to_str()) {
+                            cfg.stt.model_file = fname.to_string();
+                        }
+                    } else if !e.local_rel_path.is_empty() {
+                        cfg.stt.model_file = e.local_rel_path.clone();
+                    }
+                }
                 _ => {
                     cfg.stt.engine = "whisper-cpp".into();
                     if let Some(matched) = find_matched_path(models_dir, e) {
@@ -1488,9 +1515,18 @@ pub fn is_entry_in_use(entry: &CatalogManifestEntry, cfg: &AppConfig) -> bool {
     let eng = cfg.stt.engine.to_ascii_lowercase();
     let mf = cfg.stt.model_file.to_ascii_lowercase();
     let llm_mf = cfg.stt.accuracy.llm.model_file.to_ascii_lowercase();
+    let haas_default_active = (eng == "auto" && !mf.ends_with(".bin"))
+        && crate::stt::haas::is_haas_ready_with_config(&cfg.stt, None);
+    let active_haas_fname = if eng == "haas-gguf" || haas_default_active {
+        crate::stt::haas::discover_haas_model(&cfg.stt, None)
+            .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()))
+            .unwrap_or_else(|| mf.clone())
+    } else {
+        String::new()
+    };
     match entry.id.as_str() {
         "whisper-large-v3-turbo-q8" => {
-            (eng == "auto" || eng == "whisper-cpp")
+            (eng == "whisper-cpp" || (eng == "auto" && !haas_default_active))
                 && (mf.is_empty() || mf.contains("large-v3-turbo"))
         }
         "whisper-large-v3-q8" => {
@@ -1509,6 +1545,18 @@ pub fn is_entry_in_use(entry: &CatalogManifestEntry, cfg: &AppConfig) -> bool {
         }
         "qwen3-asr-1.7b-gguf" => eng == "local-http",
         "parakeet-ja-int8" => eng == "sherpa-onnx" || mf.contains("parakeet"),
+        "haas-ja-v1.5-q4k" => {
+            ((eng == "haas-gguf" || haas_default_active) && active_haas_fname.contains("q4"))
+                || (cfg.stt.accuracy.ultimate_ensemble
+                    && cfg.stt.accuracy.secondary_engine == "haas-gguf"
+                    && (mf.is_empty() || mf.contains("q4")))
+        }
+        "haas-ja-v1.5-q8" => {
+            ((eng == "haas-gguf" || haas_default_active) && active_haas_fname.contains("q8"))
+                || (cfg.stt.accuracy.ultimate_ensemble
+                    && cfg.stt.accuracy.secondary_engine == "haas-gguf"
+                    && mf.contains("q8"))
+        }
         "llama-server-vulkan" => cfg.stt.accuracy.llm.enabled,
         "qwen3-0.6b-llm" => cfg.stt.accuracy.llm.enabled && llm_mf.contains("0.6b"),
         "qwen3-1.7b-llm" => cfg.stt.accuracy.llm.enabled && llm_mf.contains("1.7b"),
@@ -1666,7 +1714,10 @@ pub fn build_catalog_inventory_in_dirs(
                 let in_use = cfg.stt.model_file.eq_ignore_ascii_case(&name)
                     || cfg.stt.accuracy.llm.model_file.eq_ignore_ascii_case(&name)
                     || cfg.stt.accuracy.speaker_model_file.eq_ignore_ascii_case(&name);
-                let cat = if lower.ends_with(".gguf") && !lower.contains("asr") {
+                let cat = if lower.ends_with(".gguf")
+                    && !lower.contains("asr")
+                    && !lower.contains("haas")
+                {
                     ModelCategory::LlmCorrection
                 } else if lower.contains("gtcrn") || lower.contains("dpdf") || lower.contains("deepfilter") {
                     ModelCategory::NoiseSuppression

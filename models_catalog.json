@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-28",
+  "updated_at": "2026-12-22",
   "models": [
     {
       "id": "dpdfnet-16k",
@@ -315,6 +315,84 @@
         "attenuation_limit_db": null,
         "conversation_preset": "fast",
         "recommended_vad_padding_ms": [160, 240]
+      }
+    },
+    {
+      "id": "haas-ja-v1.5-q4k",
+      "category": "stt",
+      "display_name": "Haas-ja-v1.5 (Q4_K・日本語特化高速)",
+      "runtime": "haas-gguf (CPU AVX2 / ggml 常駐)",
+      "version_tag": "v1.5-q4_k",
+      "primary_url": "https://huggingface.co/third-intelligence/Haas-ja-v1.5-GGUF/resolve/main/haas-ja-v1.5-q4_k.gguf",
+      "mirror_urls": ["https://hf-mirror.com/third-intelligence/Haas-ja-v1.5-GGUF/resolve/main/haas-ja-v1.5-q4_k.gguf"],
+      "local_rel_path": "haas-ja-v1.5-q4_k.gguf",
+      "local_match": [
+        "haas-ja-v1.5-q4_k.gguf",
+        "haas-ja-v1.5-gguf/haas-ja-v1.5-q4_k.gguf",
+        "asr/haas-ja-v1.5-gguf/haas-ja-v1.5-q4_k.gguf"
+      ],
+      "archive_type": "raw_file",
+      "expected_size_bytes": 360813344,
+      "sha256": "fe234ae245c963b980c11db1a4f77bac202442d73224baa2846b5e2748f1a820",
+      "min_vram_gb": 0.0,
+      "download_size_mb": 344,
+      "scores": { "accuracy": 5, "noise_resilience": 5, "speed": 5, "lightness": 5 },
+      "bundled_default": false,
+      "benefits": [
+        "日本語 ASR ベンチ最高峰 (CER strict 5.14%)・固有名詞や自然な句読点付与に非常に強い",
+        "常駐 haas-gguf.exe + CPU AVX2 のみで約0.2〜0.3秒推論・GPU VRAM を一切消費しない",
+        "出力モード (intended=フィラー除去 / verbatim=逐語) とカスタム語彙ブーストに対応"
+      ],
+      "best_for": "最高精度の日本語認識＋重量級ゲームの VRAM 100%温存（SharedAIModels 共用）",
+      "caution": "動作には %LOCALAPPDATA%\\SharedAIModels\\asr\\haas-ja-v1.5-gguf に haas-gguf.exe が必要です",
+      "recommended_preset": {
+        "backend": "cpu_only",
+        "language": "ja",
+        "beam_size": null,
+        "temperature_fallback": null,
+        "no_speech_thold": null,
+        "attenuation_limit_db": null,
+        "conversation_preset": "normal",
+        "recommended_vad_padding_ms": [200, 300]
+      }
+    },
+    {
+      "id": "haas-ja-v1.5-q8",
+      "category": "stt",
+      "display_name": "Haas-ja-v1.5 (Q8_0・最高精度)",
+      "runtime": "haas-gguf (CPU AVX2 / ggml 常駐)",
+      "version_tag": "v1.5-q8_0",
+      "primary_url": "https://huggingface.co/third-intelligence/Haas-ja-v1.5-GGUF/resolve/main/haas-ja-v1.5-q8_0.gguf",
+      "mirror_urls": ["https://hf-mirror.com/third-intelligence/Haas-ja-v1.5-GGUF/resolve/main/haas-ja-v1.5-q8_0.gguf"],
+      "local_rel_path": "haas-ja-v1.5-q8_0.gguf",
+      "local_match": [
+        "haas-ja-v1.5-q8_0.gguf",
+        "haas-ja-v1.5-gguf/haas-ja-v1.5-q8_0.gguf",
+        "asr/haas-ja-v1.5-gguf/haas-ja-v1.5-q8_0.gguf"
+      ],
+      "archive_type": "raw_file",
+      "expected_size_bytes": 664900384,
+      "sha256": "c404b511ed429131c60292aaea0d5f66d7fcf6dbfa29b56fffe2ed69becfa690",
+      "min_vram_gb": 0.0,
+      "download_size_mb": 634,
+      "scores": { "accuracy": 5, "noise_resilience": 5, "speed": 5, "lightness": 4 },
+      "bundled_default": false,
+      "benefits": [
+        "GPU 基準版と同等精度 (CER strict 5.12% / flex 2.98%) の Q8_0 量子化モデル",
+        "GPU VRAM を消費せず CPU AVX2 常駐で高速動作",
+        "出力モード (intended / verbatim) とカスタム語彙ブーストに対応"
+      ],
+      "best_for": "メモリ容量に余裕がある環境での最高精度日本語チャット",
+      "caution": "動作には %LOCALAPPDATA%\\SharedAIModels\\asr\\haas-ja-v1.5-gguf に haas-gguf.exe が必要です",
+      "recommended_preset": {
+        "backend": "cpu_only",
+        "language": "ja",
+        "beam_size": null,
+        "temperature_fallback": null,
+        "no_speech_thold": null,
+        "attenuation_limit_db": null,
+        "conversation_preset": "normal",
+        "recommended_vad_padding_ms": [200, 300]
       }
     },
     {

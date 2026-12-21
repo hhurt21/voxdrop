@@ -390,11 +390,26 @@ pub enum SpecialVoiceAction {
     PasteClipboard { press_enter: bool },
     LockTarget,
     UnlockTarget,
+    CallFriend { query: String },
+    JoinVoiceChannel { query: String },
+    LeaveVoiceCall,
 }
 
-/// Detects special v1.6.0 chat/target manipulation voice commands (#13, #14, #25, #32).
+fn strip_leading_filler_for_command(mut s: &str) -> &str {
+    for p in ["えーと", "えっと", "あのー", "あの", "じゃあ", "ちょっと"] {
+        if let Some(rest) = s.strip_prefix(p) {
+            let next = trim_leading_sep(rest);
+            if !next.is_empty() && starts_with_separator(rest) {
+                s = next;
+            }
+        }
+    }
+    s
+}
+
+/// Detects special v1.6.0+ chat/target/call manipulation voice commands (#13, #14, #25, #32).
 pub fn parse_special_voice_action(input: &str) -> Option<SpecialVoiceAction> {
-    let trimmed = trim_trailing_punct(input.trim()).trim();
+    let trimmed = strip_leading_filler_for_command(trim_trailing_punct(input.trim()).trim());
     if trimmed.is_empty() {
         return None;
     }
@@ -410,6 +425,128 @@ pub fn parse_special_voice_action(input: &str) -> Option<SpecialVoiceAction> {
     }
     if matches!(trimmed, "クリップボード送って" | "URL送って" | "リンク送って") {
         return Some(SpecialVoiceAction::PasteClipboard { press_enter: true });
+    }
+
+    if matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "電話を切る"
+            | "電話を切って"
+            | "電話切って"
+            | "電話切る"
+            | "通話を切る"
+            | "通話を切って"
+            | "通話切って"
+            | "通話を終了"
+            | "通話終了"
+            | "通話から抜ける"
+            | "通話から抜けて"
+            | "電話から抜ける"
+            | "ボイスチャンネルから抜ける"
+            | "ボイスチャンネルから抜けて"
+            | "ボイスチャンネルを出る"
+            | "ボイスチャンネル出て"
+            | "ボイスチャンネルを退出"
+            | "ボイスから抜ける"
+            | "ボイスから抜けて"
+            | "vcから抜ける"
+            | "vcから抜けて"
+            | "vcを出る"
+    ) {
+        return Some(SpecialVoiceAction::LeaveVoiceCall);
+    }
+
+    if matches!(
+        trimmed,
+        "電話をかけて"
+            | "電話かけて"
+            | "電話をして"
+            | "電話して"
+            | "電話をする"
+            | "電話をかける"
+            | "通話をかけて"
+            | "通話かけて"
+            | "通話をして"
+            | "通話して"
+            | "通話開始"
+    ) {
+        return Some(SpecialVoiceAction::CallFriend {
+            query: String::new(),
+        });
+    }
+
+    const VC_SUFFIXES: &[&str] = &[
+        "のボイスチャンネルに入って",
+        "のボイスチャンネルに入る",
+        "のボイスチャンネルへ入って",
+        "のボイスチャンネルへ入る",
+        "のボイスチャンネルに参加して",
+        "のボイスチャンネルに参加",
+        "のボイスチャンネルへ",
+        "のボイスチャンネル",
+        "のボイスチャットに入って",
+        "のボイスチャットに入る",
+        "のボイスに入って",
+        "のボイスに入る",
+        "のvcに入って",
+        "のvcに入る",
+        "のvcに参加",
+        "のブイシーに入って",
+        "のブイシーに入る",
+        "のブイシーに参加",
+        "の通話に入って",
+        "の通話に入る",
+        "の通話に参加",
+        "ボイスチャンネルに入って",
+        "ボイスチャンネルに入る",
+        "ボイスチャンネルへ",
+        "ボイスチャンネル",
+    ];
+    for suf in VC_SUFFIXES {
+        if let Some(before) = strip_suffix_kana_ci(trimmed, suf) {
+            let query = trim_trailing_sep(before).trim_end_matches('の').trim();
+            if !query.is_empty()
+                && query.chars().count() <= 24
+                && !query.chars().any(|c| matches!(c, '。' | '！' | '？'))
+            {
+                return Some(SpecialVoiceAction::JoinVoiceChannel {
+                    query: query.to_string(),
+                });
+            }
+        }
+    }
+
+    const CALL_SUFFIXES: &[&str] = &[
+        "に電話をかけて",
+        "に電話かけて",
+        "に電話をして",
+        "に電話して",
+        "に電話",
+        "へ電話をかけて",
+        "へ電話かけて",
+        "へ電話して",
+        "へ電話",
+        "と電話して",
+        "と電話",
+        "に通話をかけて",
+        "に通話かけて",
+        "に通話をして",
+        "に通話して",
+        "に通話",
+        "と通話して",
+        "と通話",
+    ];
+    for suf in CALL_SUFFIXES {
+        if let Some(before) = strip_suffix_kana_ci(trimmed, suf) {
+            let query = trim_trailing_sep(before);
+            if !query.is_empty()
+                && query.chars().count() <= 24
+                && !query.chars().any(|c| matches!(c, '。' | '！' | '？'))
+            {
+                return Some(SpecialVoiceAction::CallFriend {
+                    query: query.to_string(),
+                });
+            }
+        }
     }
 
     let raw_trimmed = input.trim();
@@ -844,6 +981,49 @@ mod tests {
         assert_eq!(
             parse_special_voice_action("宛先ロック"),
             Some(SpecialVoiceAction::LockTarget)
+        );
+        assert_eq!(
+            parse_special_voice_action("たろうに電話をかけて。"),
+            Some(SpecialVoiceAction::CallFriend {
+                query: "たろう".into()
+            })
+        );
+        assert_eq!(
+            parse_special_voice_action("えーと、かげろーさんに通話して！"),
+            Some(SpecialVoiceAction::CallFriend {
+                query: "かげろーさん".into()
+            })
+        );
+        assert_eq!(
+            parse_special_voice_action("電話をかけて"),
+            Some(SpecialVoiceAction::CallFriend {
+                query: String::new()
+            })
+        );
+        assert_eq!(
+            parse_special_voice_action("雑談のボイスチャンネルに入る。"),
+            Some(SpecialVoiceAction::JoinVoiceChannel {
+                query: "雑談".into()
+            })
+        );
+        assert_eq!(
+            parse_special_voice_action("ロビーのVCに入って"),
+            Some(SpecialVoiceAction::JoinVoiceChannel {
+                query: "ロビー".into()
+            })
+        );
+        assert_eq!(
+            parse_special_voice_action("ボイスチャンネルから抜ける"),
+            Some(SpecialVoiceAction::LeaveVoiceCall)
+        );
+        assert_eq!(
+            parse_special_voice_action("通話を切る"),
+            Some(SpecialVoiceAction::LeaveVoiceCall)
+        );
+        // Normal long conversational sentence mentioning calling someone should not be misparsed
+        assert_eq!(
+            parse_special_voice_action("さっき友達がゲームしながら誰かに電話をかけてたみたいで笑ったに電話"),
+            None
         );
     }
 }

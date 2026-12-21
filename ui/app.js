@@ -952,6 +952,7 @@
 
     $("sttEngine").value = cfg.stt.engine || "auto";
     $("sttModelFile").value = cfg.stt.model_file || "";
+    if ($("haasMode")) $("haasMode").value = cfg.stt.haas_mode || "intended";
     $("sttModelDir").value = cfg.stt.model_dir || "models";
     $("sttCliPath").value = cfg.stt.cli_path || "";
     $("sttLanguage").value = cfg.stt.language || "ja";
@@ -1259,6 +1260,7 @@
         ...currentConfig.stt,
         engine: $("sttEngine").value,
         model_file: $("sttModelFile").value || "",
+        haas_mode: $("haasMode") ? $("haasMode").value : "intended",
         model_dir: $("sttModelDir").value.trim(),
         cli_path: $("sttCliPath").value.trim(),
         language: $("sttLanguage").value.trim() || "ja",
@@ -2371,6 +2373,7 @@
   });
   $("sttModelFile").addEventListener("change", saveNow);
   $("sttEngine").addEventListener("change", saveNow);
+  if ($("haasMode")) $("haasMode").addEventListener("change", saveNow);
 
   document.querySelectorAll("#activationSegmented .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {

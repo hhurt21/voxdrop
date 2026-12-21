@@ -404,6 +404,13 @@ fn build_stt_prompt_hints_with_ctx(
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmFollowUp {
+    Chat,
+    VoiceCall,
+    VoiceChannel,
+}
+
 #[derive(Debug, Clone)]
 enum PendingConfirmation {
     RegisteredCandidates {
@@ -412,12 +419,14 @@ enum PendingConfirmation {
         index: usize,
         deferred_text: String,
         deferred_cmd: Option<VoiceCommand>,
+        follow_up: ConfirmFollowUp,
     },
     QuickSwitcher {
         query: String,
         index: usize,
         deferred_text: String,
         deferred_cmd: Option<VoiceCommand>,
+        follow_up: ConfirmFollowUp,
     },
 }
 
@@ -428,20 +437,36 @@ impl PendingConfirmation {
                 query,
                 candidates,
                 index,
+                follow_up,
                 ..
             } => {
                 let current = &candidates[*index];
                 let label = discord::target_display_label(Some(current));
                 let has_next = candidates.len() > 1;
-                BackendEvent::ConfirmationPrompt {
-                    active: true,
-                    has_next,
-                    title: format!(
+                let question = match follow_up {
+                    ConfirmFollowUp::VoiceCall => format!(
+                        "発信確認 ({}/{}): 「{}」に電話をかけますか？",
+                        index + 1,
+                        candidates.len(),
+                        label
+                    ),
+                    ConfirmFollowUp::VoiceChannel => format!(
+                        "参加確認 ({}/{}): 「{}」に入りますか？",
+                        index + 1,
+                        candidates.len(),
+                        label
+                    ),
+                    ConfirmFollowUp::Chat => format!(
                         "確認 ({}/{}): 「{}」で合っていますか？",
                         index + 1,
                         candidates.len(),
                         label
                     ),
+                };
+                BackendEvent::ConfirmationPrompt {
+                    active: true,
+                    has_next,
+                    title: question,
                     subtitle: if has_next {
                         format!(
                             "検索「{}」 — 「はい」で確定 ・ 「違う/次」で別の候補 ・ 「いいえ」でキャンセル",
@@ -455,15 +480,42 @@ impl PendingConfirmation {
                     },
                 }
             }
-            Self::QuickSwitcher { query, index, .. } => BackendEvent::ConfirmationPrompt {
-                active: true,
-                has_next: true,
-                title: format!(
-                    "Discord検索「{}」({}番目) この人で合っていますか？",
-                    query, index
-                ),
-                subtitle: "「はい」でDM入力欄へ ・ 「違う/次」で別の似た名前へ ・ 「いいえ」でキャンセル"
-                    .into(),
+            Self::QuickSwitcher {
+                query,
+                index,
+                follow_up,
+                ..
+            } => match follow_up {
+                ConfirmFollowUp::VoiceCall => BackendEvent::ConfirmationPrompt {
+                    active: true,
+                    has_next: true,
+                    title: format!(
+                        "Discord検索「{}」({}番目) この人に電話をかけますか？",
+                        query, index
+                    ),
+                    subtitle: "「はい」でDMを開いて通話開始 ・ 「違う/次」で別の候補 ・ 「いいえ」でキャンセル"
+                        .into(),
+                },
+                ConfirmFollowUp::VoiceChannel => BackendEvent::ConfirmationPrompt {
+                    active: true,
+                    has_next: true,
+                    title: format!(
+                        "ボイスチャンネル検索「{}」({}番目) ここに入りますか？",
+                        query, index
+                    ),
+                    subtitle: "「はい」でボイスチャンネル参加 ・ 「違う/次」で別の候補 ・ 「いいえ」でキャンセル"
+                        .into(),
+                },
+                ConfirmFollowUp::Chat => BackendEvent::ConfirmationPrompt {
+                    active: true,
+                    has_next: true,
+                    title: format!(
+                        "Discord検索「{}」({}番目) この人で合っていますか？",
+                        query, index
+                    ),
+                    subtitle: "「はい」でDM入力欄へ ・ 「違う/次」で別の似た名前へ ・ 「いいえ」でキャンセル"
+                        .into(),
+                },
             },
         }
     }
@@ -1221,8 +1273,14 @@ fn spawn_stt_worker(
 const FIRST_RUN_MODEL_ID: &str = "whisper-large-v3-turbo-q8";
 
 /// Whisper を使う設定なのに Whisper モデルが1つも無いか（＝軽量版の初回起動）。
+/// `"auto"` でも Haas-ja-v1.5 が導入済みならそちらを使うためダウンロード不要。
 fn needs_first_run_model(cfg: &config::SttConfig, runtime_dir: Option<&std::path::Path>) -> bool {
     let mode = cfg.engine.trim().to_ascii_lowercase();
+    if matches!(mode.as_str(), "" | "auto")
+        && stt::haas::is_haas_ready_with_config(cfg, runtime_dir)
+    {
+        return false;
+    }
     let uses_whisper = matches!(
         mode.as_str(),
         "" | "auto" | "whisper" | "whisper-cpp" | "whisper-cli"
@@ -1237,10 +1295,17 @@ fn spawn_model_download(
     state: &AppState,
     proxy: Proxy,
 ) {
-    let target_dir = stt::local::resolve_download_model_dir(
+    let resolved = stt::local::resolve_download_model_dir(
         &state.config.stt.model_dir,
         state.runtime_dir.as_deref(),
     );
+    let target_dir = if model_id.starts_with("haas-ja-v1.5-")
+        && resolved == stt::local::shared_models_dir()
+    {
+        stt::haas::haas_shared_dir()
+    } else {
+        resolved
+    };
     let data_dir = state.data_dir();
     thread::spawn(move || {
         let res = stt::downloader::download_model_into_with_data(
@@ -1568,6 +1633,85 @@ fn spawn_quick_switcher_open(
     });
 }
 
+fn spawn_quick_switcher_raw(
+    raw_query: String,
+    guard: GuardConfig,
+    nav_delay: u64,
+    proxy: Proxy,
+) {
+    thread::spawn(move || {
+        if let Err(err) = discord::open_quick_switcher_query(&raw_query, &guard, nav_delay) {
+            let _ = proxy.send_event(UserEvent::AutomationResult {
+                ok: false,
+                action: "quick_switcher".into(),
+                message: err,
+            });
+        }
+    });
+}
+
+fn spawn_voice_call_target(
+    target: Option<DiscordTarget>,
+    from_quick_switcher: bool,
+    label: String,
+    guard: GuardConfig,
+    nav_delay: u64,
+    proxy: Proxy,
+) {
+    thread::spawn(move || {
+        let res = automation::start_discord_voice_call(
+            target.as_ref(),
+            from_quick_switcher,
+            &label,
+            &guard,
+            nav_delay,
+        );
+        let _ = proxy.send_event(match res {
+            Ok(msg) => UserEvent::AutomationResult {
+                ok: true,
+                action: "voice_call".into(),
+                message: msg,
+            },
+            Err(err) => UserEvent::AutomationResult {
+                ok: false,
+                action: "voice_call".into(),
+                message: err,
+            },
+        });
+    });
+}
+
+fn spawn_join_voice_channel(
+    target: Option<DiscordTarget>,
+    from_quick_switcher: bool,
+    label: String,
+    guard: GuardConfig,
+    nav_delay: u64,
+    proxy: Proxy,
+) {
+    thread::spawn(move || {
+        let res = automation::join_discord_voice_channel(
+            target.as_ref(),
+            from_quick_switcher,
+            &label,
+            &guard,
+            nav_delay,
+        );
+        let _ = proxy.send_event(match res {
+            Ok(msg) => UserEvent::AutomationResult {
+                ok: true,
+                action: "voice_channel_join".into(),
+                message: msg,
+            },
+            Err(err) => UserEvent::AutomationResult {
+                ok: false,
+                action: "voice_channel_join".into(),
+                message: err,
+            },
+        });
+    });
+}
+
 fn spawn_key_async(
     key_action: KeyAction,
     action: &'static str,
@@ -1676,10 +1820,24 @@ fn toggle_panic_safe_mode(
 }
 
 fn emit_stt_models(state: &AppState, ui: &UiSink) {
-    let models = stt::local::list_available_ggml_models(
+    let eng = state.config.stt.engine.trim().to_ascii_lowercase();
+    let haas = stt::haas::list_available_haas_models(
         &state.config.stt,
         state.runtime_dir.as_deref(),
     );
+    let ggml = stt::local::list_available_ggml_models(
+        &state.config.stt,
+        state.runtime_dir.as_deref(),
+    );
+    let models = if eng == "haas-gguf" || eng == "haas" || eng == "haas-ja" {
+        if haas.is_empty() { ggml } else { haas }
+    } else if eng.is_empty() || eng == "auto" {
+        let mut combined = haas;
+        combined.extend(ggml);
+        combined
+    } else {
+        ggml
+    };
     let qwen3_installed = stt::local::has_qwen3_asr_model(
         &state.config.stt,
         state.runtime_dir.as_deref(),
@@ -1877,30 +2035,59 @@ fn handle_confirmation_reply(
                 index,
                 deferred_text,
                 deferred_cmd,
+                follow_up,
                 ..
             },
             ConfirmationReply::Yes,
         ) => {
             clear_confirmation_ui(ui);
             let chosen = candidates[index].clone();
-            let has_send = deferred_cmd == Some(VoiceCommand::Send);
-            activate_registered_target(
-                chosen,
-                !has_send,
-                state,
-                ui,
-                sound,
-                proxy,
-            );
-            execute_text_and_command(
-                deferred_text,
-                deferred_cmd,
-                state,
-                ui,
-                tray,
-                sound,
-                proxy,
-            );
+            match follow_up {
+                ConfirmFollowUp::VoiceCall => {
+                    sound.play(SoundKind::Send, &state.config.sound);
+                    let label = discord::target_display_label(Some(&chosen));
+                    spawn_voice_call_target(
+                        Some(chosen),
+                        false,
+                        label,
+                        state.effective_guard(),
+                        state.config.discord_targets.navigate_delay_ms,
+                        proxy.clone(),
+                    );
+                }
+                ConfirmFollowUp::VoiceChannel => {
+                    sound.play(SoundKind::Send, &state.config.sound);
+                    let label = discord::target_display_label(Some(&chosen));
+                    spawn_join_voice_channel(
+                        Some(chosen),
+                        false,
+                        label,
+                        state.effective_guard(),
+                        state.config.discord_targets.navigate_delay_ms,
+                        proxy.clone(),
+                    );
+                }
+                ConfirmFollowUp::Chat => {
+                    let has_send = deferred_cmd == Some(VoiceCommand::Send);
+                    activate_registered_target(
+                        chosen,
+                        !has_send,
+                        state,
+                        ui,
+                        sound,
+                        proxy,
+                    );
+                    execute_text_and_command(
+                        deferred_text,
+                        deferred_cmd,
+                        state,
+                        ui,
+                        tray,
+                        sound,
+                        proxy,
+                    );
+                }
+            }
         }
         (
             PendingConfirmation::RegisteredCandidates {
@@ -1909,6 +2096,7 @@ fn handle_confirmation_reply(
                 index,
                 deferred_text,
                 deferred_cmd,
+                follow_up,
             },
             ConfirmationReply::Next,
         ) => {
@@ -1939,6 +2127,7 @@ fn handle_confirmation_reply(
                 index: next_idx,
                 deferred_text,
                 deferred_cmd,
+                follow_up,
             };
             sound.play(SoundKind::ToggleOn, &state.config.sound);
             ui.emit_all(&updated.prompt_event());
@@ -1951,6 +2140,7 @@ fn handle_confirmation_reply(
                 index,
                 deferred_text,
                 deferred_cmd,
+                follow_up,
             },
             ConfirmationReply::Prev,
         ) => {
@@ -1985,6 +2175,7 @@ fn handle_confirmation_reply(
                 index: prev_idx,
                 deferred_text,
                 deferred_cmd,
+                follow_up,
             };
             sound.play(SoundKind::ToggleOn, &state.config.sound);
             ui.emit_all(&updated.prompt_event());
@@ -2005,56 +2196,83 @@ fn handle_confirmation_reply(
                 query,
                 deferred_text,
                 deferred_cmd,
+                follow_up,
                 ..
             },
             ConfirmationReply::Yes,
         ) => {
             clear_confirmation_ui(ui);
-            // Clear fixed target ID so speech goes straight into the newly opened Discord DM!
-            state.config.discord_targets.active_target_id = None;
-            let _ = state.config.save_to(&state.config_path);
-            sound.play(SoundKind::Send, &state.config.sound);
-            ui.emit_all(&state.status_event());
-
-            let guard = state.config.guard.clone();
-            let nav_delay = state.config.discord_targets.navigate_delay_ms;
-            let p = proxy.clone();
-            let text_to_send = deferred_text.clone();
-            let press_enter = deferred_cmd == Some(VoiceCommand::Send);
-
-            thread::spawn(move || {
-                // Press Enter in Discord Quick Switcher -> opens DM & focuses message input box!
-                if let Err(err) = automation::send_action_guarded(KeyAction::Enter, &guard) {
-                    let _ = p.send_event(UserEvent::AutomationResult {
-                        ok: false,
-                        action: "dm_open".into(),
-                        message: err,
-                    });
-                    return;
+            match follow_up {
+                ConfirmFollowUp::VoiceCall => {
+                    sound.play(SoundKind::Send, &state.config.sound);
+                    spawn_voice_call_target(
+                        None,
+                        true,
+                        query,
+                        state.effective_guard(),
+                        state.config.discord_targets.navigate_delay_ms,
+                        proxy.clone(),
+                    );
                 }
-                if !text_to_send.is_empty() || press_enter {
-                    thread::sleep(Duration::from_millis(nav_delay.clamp(250, 1500)));
-                    let res = automation::paste_text_guarded(&text_to_send, press_enter, &guard);
-                    let _ = p.send_event(match res {
-                        Ok(msg) => UserEvent::AutomationResult {
-                            ok: true,
-                            action: "send".into(),
-                            message: format!("DM「{}」を開いて入力しました: {}", query, msg),
-                        },
-                        Err(err) => UserEvent::AutomationResult {
-                            ok: false,
-                            action: "send".into(),
-                            message: err,
-                        },
-                    });
-                } else {
-                    let _ = p.send_event(UserEvent::AutomationResult {
-                        ok: true,
-                        action: "dm_open".into(),
-                        message: format!("「{}」のDMを開きました（そのまま入力できます）", query),
+                ConfirmFollowUp::VoiceChannel => {
+                    sound.play(SoundKind::Send, &state.config.sound);
+                    spawn_join_voice_channel(
+                        None,
+                        true,
+                        query,
+                        state.effective_guard(),
+                        state.config.discord_targets.navigate_delay_ms,
+                        proxy.clone(),
+                    );
+                }
+                ConfirmFollowUp::Chat => {
+                    // Clear fixed target ID so speech goes straight into the newly opened Discord DM!
+                    state.config.discord_targets.active_target_id = None;
+                    let _ = state.config.save_to(&state.config_path);
+                    sound.play(SoundKind::Send, &state.config.sound);
+                    ui.emit_all(&state.status_event());
+
+                    let guard = state.config.guard.clone();
+                    let nav_delay = state.config.discord_targets.navigate_delay_ms;
+                    let p = proxy.clone();
+                    let text_to_send = deferred_text.clone();
+                    let press_enter = deferred_cmd == Some(VoiceCommand::Send);
+
+                    thread::spawn(move || {
+                        // Press Enter in Discord Quick Switcher -> opens DM & focuses message input box!
+                        if let Err(err) = automation::send_action_guarded(KeyAction::Enter, &guard) {
+                            let _ = p.send_event(UserEvent::AutomationResult {
+                                ok: false,
+                                action: "dm_open".into(),
+                                message: err,
+                            });
+                            return;
+                        }
+                        if !text_to_send.is_empty() || press_enter {
+                            thread::sleep(Duration::from_millis(nav_delay.clamp(250, 1500)));
+                            let res = automation::paste_text_guarded(&text_to_send, press_enter, &guard);
+                            let _ = p.send_event(match res {
+                                Ok(msg) => UserEvent::AutomationResult {
+                                    ok: true,
+                                    action: "send".into(),
+                                    message: format!("DM「{}」を開いて入力しました: {}", query, msg),
+                                },
+                                Err(err) => UserEvent::AutomationResult {
+                                    ok: false,
+                                    action: "send".into(),
+                                    message: err,
+                                },
+                            });
+                        } else {
+                            let _ = p.send_event(UserEvent::AutomationResult {
+                                ok: true,
+                                action: "dm_open".into(),
+                                message: format!("「{}」のDMを開きました（そのまま入力できます）", query),
+                            });
+                        }
                     });
                 }
-            });
+            }
         }
         (
             PendingConfirmation::QuickSwitcher {
@@ -2062,6 +2280,7 @@ fn handle_confirmation_reply(
                 index,
                 deferred_text,
                 deferred_cmd,
+                follow_up,
             },
             ConfirmationReply::Next,
         ) => {
@@ -2076,6 +2295,7 @@ fn handle_confirmation_reply(
                 index: index + 1,
                 deferred_text,
                 deferred_cmd,
+                follow_up,
             };
             sound.play(SoundKind::ToggleOn, &state.config.sound);
             ui.emit_all(&updated.prompt_event());
@@ -2087,6 +2307,7 @@ fn handle_confirmation_reply(
                 index,
                 deferred_text,
                 deferred_cmd,
+                follow_up,
             },
             ConfirmationReply::Prev,
         ) => {
@@ -2101,6 +2322,7 @@ fn handle_confirmation_reply(
                 index: index.saturating_sub(1).max(1),
                 deferred_text,
                 deferred_cmd,
+                follow_up,
             };
             sound.play(SoundKind::ToggleOn, &state.config.sound);
             ui.emit_all(&updated.prompt_event());
@@ -2738,6 +2960,169 @@ fn handle_transcript(
                     );
                     return String::new();
                 }
+                SpecialVoiceAction::CallFriend { query } => {
+                    if state.pending_confirm.take().is_some() {
+                        clear_confirmation_ui(ui);
+                    }
+                    if query.trim().is_empty() {
+                        sound.play(SoundKind::Send, &state.config.sound);
+                        spawn_voice_call_target(
+                            None,
+                            false,
+                            String::new(),
+                            state.effective_guard(),
+                            state.config.discord_targets.navigate_delay_ms,
+                            proxy.clone(),
+                        );
+                        return String::new();
+                    }
+                    let (candidates, is_single_exact) =
+                        discord::find_matching_targets(&query, &state.config.discord_targets.targets);
+                    let dm_cands: Vec<DiscordTarget> = candidates
+                        .into_iter()
+                        .filter(|t| t.kind == config::DiscordTargetKind::Dm)
+                        .collect();
+                    if is_single_exact && dm_cands.len() == 1 {
+                        sound.play(SoundKind::Send, &state.config.sound);
+                        let chosen = dm_cands[0].clone();
+                        let label = discord::target_display_label(Some(&chosen));
+                        spawn_voice_call_target(
+                            Some(chosen),
+                            false,
+                            label,
+                            state.effective_guard(),
+                            state.config.discord_targets.navigate_delay_ms,
+                            proxy.clone(),
+                        );
+                    } else if !dm_cands.is_empty() {
+                        let first = dm_cands[0].clone();
+                        if first.webhook_url.trim().is_empty() {
+                            spawn_navigate_target(
+                                first,
+                                state.effective_guard(),
+                                state.config.discord_targets.navigate_delay_ms,
+                                proxy.clone(),
+                            );
+                        }
+                        let pending = PendingConfirmation::RegisteredCandidates {
+                            query,
+                            candidates: dm_cands,
+                            index: 0,
+                            deferred_text: String::new(),
+                            deferred_cmd: None,
+                            follow_up: ConfirmFollowUp::VoiceCall,
+                        };
+                        sound.play(SoundKind::ToggleOn, &state.config.sound);
+                        ui.emit_all(&pending.prompt_event());
+                        state.pending_confirm = Some(pending);
+                    } else {
+                        spawn_quick_switcher_open(
+                            query.clone(),
+                            state.effective_guard(),
+                            state.config.discord_targets.navigate_delay_ms,
+                            proxy.clone(),
+                        );
+                        let pending = PendingConfirmation::QuickSwitcher {
+                            query,
+                            index: 1,
+                            deferred_text: String::new(),
+                            deferred_cmd: None,
+                            follow_up: ConfirmFollowUp::VoiceCall,
+                        };
+                        sound.play(SoundKind::ToggleOn, &state.config.sound);
+                        ui.emit_all(&pending.prompt_event());
+                        state.pending_confirm = Some(pending);
+                    }
+                    return String::new();
+                }
+                SpecialVoiceAction::JoinVoiceChannel { query } => {
+                    if state.pending_confirm.take().is_some() {
+                        clear_confirmation_ui(ui);
+                    }
+                    let (candidates, is_single_exact) =
+                        discord::find_matching_targets(&query, &state.config.discord_targets.targets);
+                    let ch_cands: Vec<DiscordTarget> = candidates
+                        .into_iter()
+                        .filter(|t| t.kind == config::DiscordTargetKind::Channel)
+                        .collect();
+                    if is_single_exact && ch_cands.len() == 1 {
+                        sound.play(SoundKind::Send, &state.config.sound);
+                        let chosen = ch_cands[0].clone();
+                        let label = discord::target_display_label(Some(&chosen));
+                        spawn_join_voice_channel(
+                            Some(chosen),
+                            false,
+                            label,
+                            state.effective_guard(),
+                            state.config.discord_targets.navigate_delay_ms,
+                            proxy.clone(),
+                        );
+                    } else if !ch_cands.is_empty() {
+                        let first = ch_cands[0].clone();
+                        if first.webhook_url.trim().is_empty() {
+                            spawn_navigate_target(
+                                first,
+                                state.effective_guard(),
+                                state.config.discord_targets.navigate_delay_ms,
+                                proxy.clone(),
+                            );
+                        }
+                        let pending = PendingConfirmation::RegisteredCandidates {
+                            query,
+                            candidates: ch_cands,
+                            index: 0,
+                            deferred_text: String::new(),
+                            deferred_cmd: None,
+                            follow_up: ConfirmFollowUp::VoiceChannel,
+                        };
+                        sound.play(SoundKind::ToggleOn, &state.config.sound);
+                        ui.emit_all(&pending.prompt_event());
+                        state.pending_confirm = Some(pending);
+                    } else {
+                        let clean_q = discord::strip_honorific(&query).to_string();
+                        spawn_quick_switcher_raw(
+                            format!("!{}", clean_q),
+                            state.effective_guard(),
+                            state.config.discord_targets.navigate_delay_ms,
+                            proxy.clone(),
+                        );
+                        let pending = PendingConfirmation::QuickSwitcher {
+                            query: clean_q,
+                            index: 1,
+                            deferred_text: String::new(),
+                            deferred_cmd: None,
+                            follow_up: ConfirmFollowUp::VoiceChannel,
+                        };
+                        sound.play(SoundKind::ToggleOn, &state.config.sound);
+                        ui.emit_all(&pending.prompt_event());
+                        state.pending_confirm = Some(pending);
+                    }
+                    return String::new();
+                }
+                SpecialVoiceAction::LeaveVoiceCall => {
+                    if state.pending_confirm.take().is_some() {
+                        clear_confirmation_ui(ui);
+                    }
+                    sound.play(SoundKind::Cancel, &state.config.sound);
+                    let guard = state.effective_guard();
+                    let p = proxy.clone();
+                    thread::spawn(move || {
+                        let res = automation::leave_discord_voice(&guard);
+                        let _ = p.send_event(match res {
+                            Ok(msg) => UserEvent::AutomationResult {
+                                ok: true,
+                                action: "voice_leave".into(),
+                                message: msg,
+                            },
+                            Err(err) => UserEvent::AutomationResult {
+                                ok: false,
+                                action: "voice_leave".into(),
+                                message: err,
+                            },
+                        });
+                    });
+                    return String::new();
+                }
                 SpecialVoiceAction::QuickReplyDm(reply_body) => {
                     if let Some((sender, ts)) = state.last_dm_sender_info.clone() {
                         if ts.elapsed() <= Duration::from_secs(60) {
@@ -2934,6 +3319,7 @@ fn handle_transcript(
                         index: 0,
                         deferred_text: processed.text,
                         deferred_cmd: processed.command,
+                        follow_up: ConfirmFollowUp::Chat,
                     };
                     sound.play(SoundKind::ToggleOn, &state.config.sound);
                     ui.emit_all(&pending.prompt_event());
@@ -2952,6 +3338,7 @@ fn handle_transcript(
                         index: 1,
                         deferred_text: processed.text,
                         deferred_cmd: processed.command,
+                        follow_up: ConfirmFollowUp::Chat,
                     };
                     sound.play(SoundKind::ToggleOn, &state.config.sound);
                     ui.emit_all(&pending.prompt_event());
@@ -3175,6 +3562,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tts_ctrl.shutdown();
                     audio_ctrl.shutdown();
                     let _ = stt_tx.send(SttWorkerMsg::Shutdown);
+                    if let Ok(mut g) = AB_ENGINE_CACHE.lock() {
+                        *g = None;
+                    }
 
                     let stop_vv = state.config.discord_tts.voicevox.stop_on_exit;
                     let stop_asr = state.config.stt.http_asr.stop_on_exit;
@@ -4730,6 +5120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             || state.config.stt.cli_path != config.stt.cli_path
                             || state.config.stt.language != config.stt.language
                             || state.config.stt.threads != config.stt.threads
+                            || state.config.stt.haas_mode != config.stt.haas_mode
                             || state.config.stt.http_asr != config.stt.http_asr;
                         let hotkeys_changed = state.config.hotkeys != config.hotkeys;
                         let autostart_changed = state.config.auto_start != config.auto_start;
@@ -5317,11 +5708,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let p = proxy.clone();
                             thread::spawn(move || {
                                 let cache_key = format!(
-                                    "{}|{}|{}|{}|{}",
+                                    "{}|{}|{}|{}|{}|{}",
                                     ab_cfg.engine,
                                     ab_cfg.model_file,
                                     ab_cfg.model_dir,
                                     ab_cfg.language,
+                                    ab_cfg.haas_mode,
                                     ab_cfg.http_asr.base_url
                                 );
                                 let eng = {
@@ -5856,6 +6248,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 || model_id == format!("custom:{}", state.config.stt.model_file)
                                 || (model_id == "whisper-large-v3-q8"
                                     && state.config.stt.model_file.contains("large-v3-q8")))
+                        {
+                            state.config.stt.model_file.clear();
+                            state.config.stt.engine = "auto".into();
+                        }
+                        if (model_id == "haas-ja-v1.5-q4k" || model_id == "haas-ja-v1.5-q8")
+                            && state.config.stt.engine == "haas-gguf"
                         {
                             state.config.stt.model_file.clear();
                             state.config.stt.engine = "auto".into();

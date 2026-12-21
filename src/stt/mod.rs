@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod downloader;
 pub mod ensemble;
+pub mod haas;
 pub mod http_asr;
 pub mod llm_corrector;
 pub mod local;

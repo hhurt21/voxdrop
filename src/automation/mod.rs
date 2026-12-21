@@ -692,3 +692,91 @@ pub fn send_action_guarded(action: KeyAction, guard: &GuardConfig) -> Result<Str
         action
     ))
 }
+
+/// Navigates to a friend DM (or uses active DM / confirmed Quick Switcher) and clicks Discord's Voice Call button via UIA.
+pub fn start_discord_voice_call(
+    target: Option<&DiscordTarget>,
+    from_quick_switcher: bool,
+    label: &str,
+    guard: &GuardConfig,
+    navigate_delay_ms: u64,
+) -> Result<String, String> {
+    if guard.send_method == SendMethod::NoSendInput {
+        return Err("送信方式が「完全セーフ (NoSendInput)」のため通話開始を実行できません".into());
+    }
+    let display = if label.trim().is_empty() {
+        "現在のDM".to_string()
+    } else {
+        label.trim().to_string()
+    };
+
+    if let Some(t) = target {
+        navigate_and_focus_discord_target(t, guard, navigate_delay_ms, false)?;
+        thread::sleep(Duration::from_millis(220));
+    } else if from_quick_switcher {
+        window::ensure_allowed_foreground(&guard.allowed_processes, 1200)?;
+        input::send_key_action(KeyAction::Enter)?;
+        thread::sleep(Duration::from_millis(navigate_delay_ms.clamp(280, 1400)));
+    } else {
+        let _ = prepare_foreground(guard)?;
+    }
+
+    window::ensure_allowed_foreground(&guard.allowed_processes, 800)?;
+    if uia::click_discord_call_button(&guard.allowed_processes, 1600) {
+        Ok(format!("「{}」に通話を発信しました", display))
+    } else {
+        Err(format!(
+            "「{}」を開きましたが「音声通話を開始」ボタンが見つかりませんでした（DM画面を開いてお試しください）",
+            display
+        ))
+    }
+}
+
+/// Joins a Discord Voice Channel via registered deep link or confirmed Quick Switcher (`!channel` + Enter).
+pub fn join_discord_voice_channel(
+    target: Option<&DiscordTarget>,
+    from_quick_switcher: bool,
+    label: &str,
+    guard: &GuardConfig,
+    navigate_delay_ms: u64,
+) -> Result<String, String> {
+    let display = label.trim();
+    if let Some(t) = target {
+        if let Some(link) = discord::build_deep_link(t) {
+            discord::open_deep_link(&link)?;
+            window::ensure_allowed_foreground(&guard.allowed_processes, 1000)?;
+            thread::sleep(Duration::from_millis(navigate_delay_ms.clamp(180, 1000)));
+            return Ok(format!("ボイスチャンネル「{}」へ移動・接続しました", display));
+        }
+    }
+
+    if guard.send_method == SendMethod::NoSendInput {
+        return Err("送信方式が「完全セーフ (NoSendInput)」のためボイスチャンネル移動を実行できません".into());
+    }
+
+    if from_quick_switcher {
+        window::ensure_allowed_foreground(&guard.allowed_processes, 1200)?;
+        input::send_key_action(KeyAction::Enter)?;
+        thread::sleep(Duration::from_millis(200));
+        return Ok(format!("ボイスチャンネル「{}」へ参加しました", display));
+    }
+
+    let query = format!("!{}", discord::strip_honorific(display));
+    discord::open_quick_switcher_query(&query, guard, navigate_delay_ms)?;
+    thread::sleep(Duration::from_millis(260));
+    input::send_key_action(KeyAction::Enter)?;
+    Ok(format!("ボイスチャンネル「{}」へ参加しました", display))
+}
+
+/// Disconnects from the active Discord voice call or voice channel via UIA `"切断"` button.
+pub fn leave_discord_voice(guard: &GuardConfig) -> Result<String, String> {
+    if guard.send_method == SendMethod::NoSendInput {
+        return Err("送信方式が「完全セーフ (NoSendInput)」のため切断を実行できません".into());
+    }
+    let _ = prepare_foreground(guard)?;
+    if uia::click_discord_disconnect_button(&guard.allowed_processes, 1200) {
+        Ok("通話 / ボイスチャンネルから切断しました".into())
+    } else {
+        Err("Discord の「切断」ボタンが見つかりませんでした（現在通話中か確認してください）".into())
+    }
+}

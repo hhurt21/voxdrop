@@ -16,16 +16,18 @@ use windows::Win32::Networking::WinHttp::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-/// Normalizes Japanese Katakana -> Hiragana, ASCII lowercase, and strips whitespace/honorifics.
-pub fn normalize_for_match(raw: &str) -> String {
+/// Strips common Japanese trailing honorifics (`さん`, `くん`, `ちゃん`) from spoken names.
+pub fn strip_honorific(raw: &str) -> &str {
     let base = raw.trim();
-    let without_honorific = base
-        .strip_suffix("さん")
+    base.strip_suffix("さん")
         .or_else(|| base.strip_suffix("くん"))
         .or_else(|| base.strip_suffix("ちゃん"))
-        .unwrap_or(base);
+        .unwrap_or(base)
+}
 
-    without_honorific
+/// Normalizes Japanese Katakana -> Hiragana, ASCII lowercase, and strips whitespace/honorifics.
+pub fn normalize_for_match(raw: &str) -> String {
+    strip_honorific(raw)
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '・' | '_' | '-' | '　'))
         .map(|c| {
@@ -175,9 +177,9 @@ pub fn build_deep_link(target: &DiscordTarget) -> Option<String> {
     }
 }
 
-/// Focuses Discord and opens its Quick Switcher (`Ctrl+K`) pre-filled with `@<friend_name>`.
-pub fn open_quick_switcher_search(
-    friend_name: &str,
+/// Focuses Discord and opens its Quick Switcher (`Ctrl+K`) pre-filled with `raw_query` (`@friend`, `!vc`, etc.).
+pub fn open_quick_switcher_query(
+    raw_query: &str,
     guard: &GuardConfig,
     navigate_delay_ms: u64,
 ) -> Result<(), String> {
@@ -197,9 +199,18 @@ pub fn open_quick_switcher_search(
 
     input::send_key_action(KeyAction::CtrlK)?;
     thread::sleep(Duration::from_millis(140));
-    let query = format!("@{}", friend_name.trim());
-    input::paste_with_clipboard_restore(&query, false, guard.clipboard_restore_delay_ms)?;
+    input::paste_with_clipboard_restore(raw_query.trim(), false, guard.clipboard_restore_delay_ms)?;
     Ok(())
+}
+
+/// Focuses Discord and opens its Quick Switcher (`Ctrl+K`) pre-filled with `@<friend_name>`.
+pub fn open_quick_switcher_search(
+    friend_name: &str,
+    guard: &GuardConfig,
+    navigate_delay_ms: u64,
+) -> Result<(), String> {
+    let clean = strip_honorific(friend_name);
+    open_quick_switcher_query(&format!("@{}", clean), guard, navigate_delay_ms)
 }
 
 pub fn format_message_for_target(text: &str, target: Option<&DiscordTarget>) -> String {

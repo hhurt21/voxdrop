@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 pub(super) const AB_ENGINES: &[(&str, &str)] = &[
     ("whisper-cpp", "whisper.cpp (Vulkan/CPU)"),
+    ("haas-gguf", "Haas-ja-v1.5 (GGUF/CPU)"),
     ("sherpa-qwen3", "sherpa-onnx Qwen3-ASR (DirectML/CPU)"),
     ("sherpa-onnx", "sherpa-onnx (SenseVoice/Zipformer)"),
     ("local-http", "Local HTTP ASR"),

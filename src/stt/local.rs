@@ -225,7 +225,11 @@ pub fn list_available_llm_gguf_models(cfg: &SttConfig, runtime_dir: Option<&Path
                 if p.is_file() {
                     if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
                         let lower = name.to_ascii_lowercase();
-                        if lower.ends_with(".gguf") && !lower.contains("asr") && seen.insert(lower) {
+                        if lower.ends_with(".gguf")
+                            && !lower.contains("asr")
+                            && !lower.contains("haas")
+                            && seen.insert(lower)
+                        {
                             out.push(name.to_string());
                         }
                     }
@@ -265,7 +269,10 @@ pub fn find_llm_model_path(
                 if p.is_file() {
                     if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
                         let lower = name.to_ascii_lowercase();
-                        if lower.ends_with(".gguf") && !lower.contains("asr") {
+                        if lower.ends_with(".gguf")
+                            && !lower.contains("asr")
+                            && !lower.contains("haas")
+                        {
                             return Some(p);
                         }
                     }
@@ -1120,6 +1127,15 @@ pub fn create_local_engine(cfg: &SttConfig, runtime_dir: Option<&Path>) -> Arc<d
                 }),
             }
         }
+        "haas-gguf" | "haas" | "haas-ja" => {
+            match crate::stt::haas::HaasResidentEngine::discover(cfg, runtime_dir) {
+                Ok(e) => Arc::new(e),
+                Err(err) => Arc::new(MockSttEngine {
+                    explicit_mock: false,
+                    reason: err,
+                }),
+            }
+        }
         "local-http" | "http-asr" => {
             Arc::new(LocalHttpAsrEngine::new(cfg.http_asr.clone(), &cfg.language))
         }
@@ -1152,12 +1168,27 @@ pub fn create_local_engine(cfg: &SttConfig, runtime_dir: Option<&Path>) -> Arc<d
             }
         }
         _ => {
-            // Prefer Vulkan-GPU Resident Whisper first, then Resident sherpa-onnx DLL, then CLI fallbacks.
+            // Respect an explicit Whisper `.bin` choice first; otherwise default to Haas-ja-v1.5 when installed,
+            // falling back cleanly to Resident Whisper -> sherpa-onnx -> CLI.
+            let mf_lower = cfg.model_file.trim().to_ascii_lowercase();
+            let prefer_whisper_file = mf_lower.ends_with(".bin");
+            if !prefer_whisper_file {
+                if let Ok(e) = crate::stt::haas::HaasResidentEngine::discover(cfg, runtime_dir) {
+                    return Arc::new(e);
+                }
+            }
             match WhisperResidentEngine::discover(cfg, runtime_dir) {
                 Ok(e) => Arc::new(e),
                 Err(w_err) => match SherpaResidentEngine::discover(cfg, runtime_dir) {
                     Ok(e) => Arc::new(e),
                     Err(s_err) => {
+                        if prefer_whisper_file {
+                            if let Ok(e) =
+                                crate::stt::haas::HaasResidentEngine::discover(cfg, runtime_dir)
+                            {
+                                return Arc::new(e);
+                            }
+                        }
                         if let Some(e) = SherpaOnnxEngine::discover(cfg, runtime_dir) {
                             Arc::new(e)
                         } else if let Some(e) = WhisperCliEngine::discover(cfg, runtime_dir) {
@@ -1173,6 +1204,10 @@ pub fn create_local_engine(cfg: &SttConfig, runtime_dir: Option<&Path>) -> Arc<d
             }
         }
     }
+}
+
+pub(crate) fn exe_dir_pub() -> Option<PathBuf> {
+    exe_dir()
 }
 
 fn exe_dir() -> Option<PathBuf> {

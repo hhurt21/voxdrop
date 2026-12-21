@@ -28,8 +28,9 @@ use gpui_kit::{
 use std::collections::{HashMap, HashSet};
 
 const STT_ENGINES: &[(&str, &str)] = &[
-    ("auto", "自動検出 (Whisper / Qwen3-ASR / sherpa-onnx)"),
+    ("auto", "自動検出 (Haas-ja-v1.5 優先 / Whisper / sherpa)"),
     ("whisper-cpp", "whisper.cpp (Vulkan GPU / CPU 常駐)"),
+    ("haas-gguf", "Haas-ja-v1.5 (GGUF・日本語特化 CPU常駐)"),
     ("sherpa-qwen3", "sherpa-onnx Qwen3-ASR (DirectML GPU / CPU)"),
     ("sherpa-onnx", "sherpa-onnx (SenseVoice / Zipformer)"),
     ("local-http", "Local HTTP ASR (llama-server / OpenAI 互換)"),
@@ -40,8 +41,14 @@ const STT_ENGINES: &[(&str, &str)] = &[
 const SECONDARY_ENGINES: &[(&str, &str)] = &[
     ("sherpa-qwen3", "sherpa-onnx Qwen3-ASR (DirectML/CPU)"),
     ("whisper-cpp", "whisper.cpp (Vulkan/CPU)"),
+    ("haas-gguf", "Haas-ja-v1.5 (GGUF/CPU)"),
     ("sherpa-onnx", "sherpa-onnx (SenseVoice/Zipformer)"),
     ("local-http", "Local HTTP ASR"),
+];
+
+const HAAS_MODES: &[(&str, &str)] = &[
+    ("intended", "意図ベース（フィラー除去・句読点付き）"),
+    ("verbatim", "逐語ベース（言ったまま）"),
 ];
 
 const AUTO_WHISPER: &str = "自動（最高精度モデルを優先）";
@@ -135,6 +142,7 @@ pub struct SettingsTab {
     hk: Vec<ConfigField>,
     stt_engine: Entity<OptSelect>,
     stt_model: Entity<OptSelect>,
+    haas_mode: Entity<OptSelect>,
     secondary: Entity<OptSelect>,
     model_dir: ConfigField,
     cli_path: ConfigField,
@@ -233,6 +241,17 @@ impl SettingsTab {
                 this.store.update(cx, |s, cx| {
                     s.edit_config_and_save(|c| c.stt.model_file = v, cx)
                 });
+            },
+        ));
+        let haas_mode = opt_select(HAAS_MODES, "intended", window, cx);
+        subs.push(cx.subscribe_in(
+            &haas_mode,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<Opt>>, _, cx| {
+                let SelectEvent::Confirm(v) = ev;
+                let v = or_default(v.as_deref().unwrap_or(""), "intended");
+                this.store
+                    .update(cx, |s, cx| s.edit_config_and_save(|c| c.stt.haas_mode = v, cx));
             },
         ));
         let secondary = opt_select(SECONDARY_ENGINES, "sherpa-qwen3", window, cx);
@@ -463,6 +482,7 @@ impl SettingsTab {
             hk,
             stt_engine,
             stt_model,
+            haas_mode,
             secondary,
             model_dir,
             cli_path,
@@ -582,6 +602,9 @@ impl SettingsTab {
             let mf = cfg.stt.model_file.clone();
             self.stt_model
                 .update(cx, |s, cx| s.set_selected_value(&mf, window, cx));
+            let hm = or_default(&cfg.stt.haas_mode, "intended");
+            self.haas_mode
+                .update(cx, |s, cx| s.set_selected_value(&hm, window, cx));
             let sec = or_default(&cfg.stt.accuracy.secondary_engine, "sherpa-qwen3");
             self.secondary
                 .update(cx, |s, cx| s.set_selected_value(&sec, window, cx));
@@ -862,7 +885,8 @@ impl SettingsTab {
             .child(
                 form_grid()
                     .child(field("STT エンジン", input_select(&self.stt_engine)))
-                    .child(field("Whisper モデル選択", input_select(&self.stt_model)))
+                    .child(field("モデル選択 (Whisper / Haas)", input_select(&self.stt_model)))
+                    .child(field("Haas 出力モード", input_select(&self.haas_mode)))
                     .child(field("モデルディレクトリ", input(&self.model_dir.state)))
                     .child(field(
                         "外部CLI実行ファイルパス（任意）",
