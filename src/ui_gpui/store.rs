@@ -4,7 +4,8 @@
 use super::CommandSender;
 use crate::app_core::UiTargets;
 use crate::config::{ActivationMode, AppConfig, DiscordTarget, DiscordTargetKind, InputMode};
-use crate::ipc::{BackendEvent, ClientCommand};
+use super::widgets::PillKind;
+use crate::ipc::{BackendEvent, ClientCommand, ScannedChannelDto, VoicevoxSpeakerDto};
 use gpui_kit::{Context, Task};
 use std::time::Duration;
 
@@ -114,6 +115,25 @@ pub struct ToastItem {
     pub message: String,
 }
 
+/// Discord 画面スキャンの結果（app.js の lastScanData）
+#[derive(Debug, Clone)]
+pub struct ScanView {
+    pub active_server: String,
+    pub servers: Vec<String>,
+    pub channels: Vec<ScannedChannelDto>,
+    pub friends: Vec<String>,
+    pub message: String,
+}
+
+/// Mecari の状態（MecariStatus）
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MecariView {
+    pub installed: bool,
+    pub loaded: bool,
+    pub installing: bool,
+    pub memory_mb: f32,
+}
+
 /// ミニ HUD のフッター文言（overlay.html の actionHint）
 pub const HUD_DEFAULT_HINT: &str = "「合言葉 〇〇」で宛先切替 / 「送信して」で送信";
 
@@ -143,8 +163,25 @@ pub struct AppStore {
     pub hud_opacity: f32,
     /// 直近の変更をどの窓が描き直すべきか（隠れている窓を描き直さないため）
     pub last_targets: UiTargets,
+    /// 画面の外で設定の入力欄の値が変わった回数（VOICEVOX の自動検出など）。入力欄へ書き戻す合図。
+    pub fields_rev: u64,
+    /// URL 検出バナーの「登録フォームへ反映」で、チャンネル / フレンドのフォームへ入れる値
+    pub url_fill: Option<UrlDetectView>,
+    pub url_fill_rev: u64,
+    // --- Phase 2: Discord 宛先系タブ
+    pub scan: Option<ScanView>,
+    pub tts_conn: (String, PillKind),
+    pub tts_speaking: (String, PillKind),
+    pub voicevox_speakers: Vec<VoicevoxSpeakerDto>,
+    pub speakers_rev: u64,
+    pub mecari: Option<MecariView>,
+    /// Mecari 導入の進み具合（文言, 0〜100）。None で非表示
+    pub mecari_progress: Option<(String, u8)>,
+    pub mecari_preview: String,
+    pub toast_debug: Vec<(String, String)>,
     next_id: u64,
     hint_task: Option<Task<()>>,
+    mecari_hide_task: Option<Task<()>>,
 }
 
 impl AppStore {
@@ -173,8 +210,21 @@ impl AppStore {
             hud_hint_err: false,
             hud_opacity: 1.0,
             last_targets: UiTargets::ALL,
+            fields_rev: 0,
+            url_fill: None,
+            url_fill_rev: 0,
+            scan: None,
+            tts_conn: ("VOICEVOX: 未確認".into(), PillKind::Plain),
+            tts_speaking: ("待機中".into(), PillKind::Plain),
+            voicevox_speakers: Vec::new(),
+            speakers_rev: 0,
+            mecari: None,
+            mecari_progress: None,
+            mecari_preview: String::new(),
+            toast_debug: Vec::new(),
             next_id: 1,
             hint_task: None,
+            mecari_hide_task: None,
         }
     }
 
@@ -251,6 +301,25 @@ impl AppStore {
         }
         self.last_targets = UiTargets::MAIN;
         cx.notify();
+    }
+
+    /// 宛先一覧を置き換えて保存（app.js saveTargetsList）
+    pub fn save_targets(&mut self, targets: Vec<DiscordTarget>, cx: &mut Context<Self>) {
+        let cleaned: Vec<_> = targets.into_iter().filter(is_valid_target).collect();
+        self.edit_config_and_save(
+            |c| {
+                let removed_active = c
+                    .discord_targets
+                    .active_target_id
+                    .as_ref()
+                    .is_some_and(|id| !cleaned.iter().any(|t| &t.id == id));
+                c.discord_targets.targets = cleaned;
+                if removed_active {
+                    c.discord_targets.active_target_id = None;
+                }
+            },
+            cx,
+        );
     }
 
     /// 「設定を保存」ボタン
@@ -389,13 +458,139 @@ impl AppStore {
                     channel_id,
                 });
             }
-            BackendEvent::DiscordScanResult { ok, message, .. } => {
-                let msg = if ok || !message.is_empty() {
-                    message
+            BackendEvent::DiscordScanResult {
+                ok,
+                active_server,
+                servers,
+                channels,
+                friends,
+                message,
+            } => {
+                if !ok {
+                    let msg = if message.is_empty() {
+                        "スキャンに失敗しました".to_string()
+                    } else {
+                        message
+                    };
+                    self.show_toast(msg, ToastLevel::Error, cx);
                 } else {
-                    "スキャンに失敗しました".into()
+                    self.scan = Some(ScanView {
+                        active_server,
+                        servers,
+                        channels,
+                        friends,
+                        message: message.clone(),
+                    });
+                    self.show_toast(message, ToastLevel::Ok, cx);
+                }
+                self.last_targets = targets;
+            }
+            BackendEvent::VoicevoxHealthResult { ok, version, message } => {
+                if ok {
+                    self.tts_conn = (
+                        format!("VOICEVOX: 接続OK (v{})", version.unwrap_or_else(|| "?".into())),
+                        PillKind::Ok,
+                    );
+                    self.show_toast(message, ToastLevel::Ok, cx);
+                } else {
+                    self.tts_conn = ("VOICEVOX: 未接続".into(), PillKind::Warn);
+                    self.show_toast(message, ToastLevel::Error, cx);
+                }
+                self.last_targets = targets;
+            }
+            BackendEvent::VoicevoxSpeakersResult { ok, speakers, message } => {
+                if ok {
+                    self.voicevox_speakers = speakers;
+                    self.speakers_rev += 1;
+                    self.show_toast(message, ToastLevel::Ok, cx);
+                } else {
+                    self.show_toast(message, ToastLevel::Error, cx);
+                }
+                self.last_targets = targets;
+            }
+            BackendEvent::VoicevoxDetectResult { found, path, message, .. } => {
+                if found && !path.is_empty() {
+                    // app.js は入力欄に入れるだけ（保存は次の保存で）
+                    if let Some(c) = self.config.as_mut() {
+                        c.discord_tts.voicevox.exe_path = path;
+                        self.fields_rev += 1;
+                    }
+                    self.show_toast(message, ToastLevel::Ok, cx);
+                } else {
+                    self.show_toast(message, ToastLevel::Error, cx);
+                }
+                self.last_targets = targets;
+            }
+            BackendEvent::TtsStatusChanged {
+                connected,
+                speaking,
+                queued,
+                last_error,
+            } => {
+                if !connected && last_error.is_some() {
+                    self.tts_conn = ("VOICEVOX: 未接続".into(), PillKind::Warn);
+                } else if connected && self.tts_conn.0.contains("未確認") {
+                    self.tts_conn = ("VOICEVOX: 接続OK".into(), PillKind::Ok);
+                }
+                self.tts_speaking = if speaking {
+                    (
+                        if queued > 0 {
+                            format!("読み上げ中 (待機:{queued})")
+                        } else {
+                            "読み上げ中".into()
+                        },
+                        PillKind::Active,
+                    )
+                } else if queued > 0 {
+                    (format!("待機中 ({queued}件)"), PillKind::Warn)
+                } else {
+                    ("待機中".into(), PillKind::Plain)
                 };
-                self.show_toast(msg, if ok { ToastLevel::Ok } else { ToastLevel::Error }, cx);
+            }
+            BackendEvent::ToastDebugLog { text } => {
+                if !text.is_empty() {
+                    self.toast_debug.insert(0, (text, local_time_hms()));
+                    self.toast_debug.truncate(40);
+                }
+            }
+            BackendEvent::MecariStatus {
+                installed,
+                loaded,
+                installing,
+                memory_mb,
+                ..
+            } => {
+                self.mecari = Some(MecariView {
+                    installed,
+                    loaded,
+                    installing,
+                    memory_mb,
+                });
+            }
+            BackendEvent::MecariInstallProgress {
+                progress,
+                message,
+                done,
+                ok,
+            } => {
+                self.mecari_progress = Some((message, progress.min(100)));
+                if done && ok {
+                    self.mecari_hide_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(3000)).await;
+                        let _ = this.update(cx, |store, cx| {
+                            store.mecari_progress = None;
+                            store.last_targets = UiTargets::MAIN;
+                            cx.notify();
+                        });
+                    }));
+                }
+            }
+            BackendEvent::MecariPreview { ok, kana, message, .. } => {
+                self.mecari_preview = if ok {
+                    format!("VOICEVOX に渡す読み: {kana}")
+                } else {
+                    format!("Mecari では読めませんでした（通常の読み上げになります）: {message}")
+                };
             }
             BackendEvent::DiscordBotSyncResult { ok, message, .. }
             | BackendEvent::LlmHealthResult { ok, message } => {
@@ -511,7 +706,7 @@ impl AppStore {
             BackendEvent::OverlayStyle { opacity } => {
                 self.hud_opacity = opacity;
             }
-            // Phase 2 以降のタブが受け持つイベント
+            // Phase 3 以降のタブが受け持つイベント
             _ => return,
         }
         cx.notify();

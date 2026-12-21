@@ -3,6 +3,9 @@
 //! 右: 52px トップバー（ステータスピル・右端の 4 ボタン）＋タブの中身＋右下のトースト。
 
 use super::dashboard::Dashboard;
+use super::discord_link::DiscordLinkTab;
+use super::dm_tts::DmTtsTab;
+use super::targets::{ChannelsTab, FriendsTab};
 use super::store::{AppStore, Tab, ToastLevel};
 use super::theme as t;
 use super::widgets::{self, pill, BtnKind, PillKind};
@@ -15,6 +18,10 @@ use gpui_kit::{
 pub struct MainWindow {
     store: Entity<AppStore>,
     dashboard: Entity<Dashboard>,
+    channels: Entity<ChannelsTab>,
+    friends: Entity<FriendsTab>,
+    discord_link: Entity<DiscordLinkTab>,
+    dm_tts: Entity<DmTtsTab>,
 }
 
 /// サイドバーの並び（セクション見出し込み、index.html と同じ順番・同じ表示名）
@@ -49,7 +56,18 @@ impl MainWindow {
         })
         .detach();
         let dashboard = cx.new(|cx| Dashboard::new(store.clone(), window, cx));
-        Self { store, dashboard }
+        let channels = cx.new(|cx| ChannelsTab::new(store.clone(), window, cx));
+        let friends = cx.new(|cx| FriendsTab::new(store.clone(), window, cx));
+        let discord_link = cx.new(|cx| DiscordLinkTab::new(store.clone(), window, cx));
+        let dm_tts = cx.new(|cx| DmTtsTab::new(store.clone(), window, cx));
+        Self {
+            store,
+            dashboard,
+            channels,
+            friends,
+            discord_link,
+            dm_tts,
+        }
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -429,15 +447,18 @@ impl MainWindow {
             .pt(px(16.))
             .px(px(18.))
             .pb(px(24.));
-        if tab == Tab::Dashboard {
-            panel.child(self.dashboard.clone()).into_any_element()
-        } else {
-            // Phase 1 はダッシュボードだけ。ほかの 10 タブは Phase 2〜4 で移す
-            panel
+        match tab {
+            Tab::Dashboard => panel.child(self.dashboard.clone()).into_any_element(),
+            Tab::Channels => panel.child(self.channels.clone()).into_any_element(),
+            Tab::Friends => panel.child(self.friends.clone()).into_any_element(),
+            Tab::DiscordLink => panel.child(self.discord_link.clone()).into_any_element(),
+            Tab::DmTts => panel.child(self.dm_tts.clone()).into_any_element(),
+            // 残りの 6 タブは Phase 3・4 で移す
+            _ => panel
                 .child(widgets::empty_state(
                     "このタブは GPUI 版では準備中です（いまの版で設定できます）",
                 ))
-                .into_any_element()
+                .into_any_element(),
         }
     }
 
