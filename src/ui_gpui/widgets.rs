@@ -386,3 +386,51 @@ pub fn native_button(
             .on_click(on_click)
     }
 }
+
+/// 文の一部だけ `<b>` や `<code>` になっている行（.hint など）の部品
+#[derive(Debug, Clone, Copy)]
+pub enum Seg {
+    Text(&'static str),
+    Bold(&'static str),
+    /// `<code>`（lang="ja" の Chromium が使う既定の等幅フォント MS Gothic・同じ大きさ）
+    Code(&'static str),
+}
+
+pub fn rich_text(parts: &[Seg], color: Hsla) -> gpui_kit::StyledText {
+    let base = gpui_kit::font(t::FONT_FAMILY);
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    for p in parts {
+        let (s, font) = match *p {
+            Seg::Text(s) => (s, base.clone()),
+            Seg::Bold(s) => (
+                s,
+                gpui_kit::Font {
+                    weight: FontWeight::BOLD,
+                    ..base.clone()
+                },
+            ),
+            Seg::Code(s) => (s, gpui_kit::font("MS Gothic")),
+        };
+        text.push_str(s);
+        runs.push(gpui_kit::TextRun {
+            len: s.len(),
+            font,
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    }
+    gpui_kit::StyledText::new(text).with_runs(runs)
+}
+
+/// `<p class="hint">` で中に `<b>` / `<code>` があるもの
+pub fn rich_hint(parts: &[Seg]) -> Div {
+    div()
+        .mt(px(8.))
+        .text_size(px(12.))
+        .text_color(t::text_muted())
+        .line_height(relative(1.45))
+        .child(rich_text(parts, t::text_muted()))
+}
