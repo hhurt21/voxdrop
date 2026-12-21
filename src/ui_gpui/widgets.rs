@@ -2,7 +2,6 @@
 //! 押しボタンは押しボタンのまま（Switch/Toggle にしない）、チェックボックスは四角のチェックボックスのまま。
 
 use super::theme as t;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, px, relative, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString,
@@ -272,6 +271,40 @@ pub fn gradient_bar(pct: f32, ai: bool) -> Div {
     )
 }
 
+/// Chromium の既定のチェックボックス（13×13・角丸 2px・margin 3px 3px 3px 4px）。
+/// 未チェック: 白地に #767676 の枠、チェック: #0075ff に白いチェック。
+/// `group` を付けた親（ラベル）にマウスが乗ると枠が濃くなる（label の :hover と同じ）。
+fn native_check_box(checked: bool, group: &'static str) -> Div {
+    let base = div()
+        .flex_none()
+        .size(px(13.))
+        .mt(px(3.))
+        .mb(px(3.))
+        .ml(px(4.))
+        .mr(px(3.))
+        .rounded(px(2.))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center();
+    if checked {
+        base.bg(gpui_kit::rgb(0x0075ff))
+            .border_color(gpui_kit::rgb(0x0075ff))
+            .group_hover(group, |s| s.bg(gpui_kit::rgb(0x005cc8)).border_color(gpui_kit::rgb(0x005cc8)))
+            .child(
+                gpui_kit::component::Icon::new(gpui_kit::component::IconName::Check)
+                    .size(px(11.))
+                    .text_color(gpui_kit::rgb(0xffffff)),
+            )
+    } else {
+        base.bg(gpui_kit::rgb(0xffffff))
+            .border_color(gpui_kit::rgb(0x767676))
+            .group_hover(group, |s| s.border_color(gpui_kit::rgb(0x4f4f4f)))
+    }
+}
+
+const CHECK_GROUP: &str = "native-checkbox";
+
 /// `<label class="checkbox-row [small-check]"><input type="checkbox"><span>…</span></label>`
 pub fn checkbox_row(
     id: impl Into<ElementId>,
@@ -279,16 +312,37 @@ pub fn checkbox_row(
     checked: bool,
     small: bool,
     on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
-) -> Checkbox {
+) -> Stateful<Div> {
     let size = if small { 11.5 } else { 13. };
     let color = if small { t::text_muted() } else { t::text() };
-    Checkbox::new(id)
-        .checked(checked)
-        .label(label.into())
+    div()
+        .id(id)
+        .group(CHECK_GROUP)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
         .text_size(px(size))
         .text_color(color)
-        .items_center()
-        .on_click(on_change)
+        .child(native_check_box(checked, CHECK_GROUP))
+        .child(div().min_w_0().child(label.into()))
+        .on_click(move |_, window, cx| on_change(&!checked, window, cx))
+}
+
+/// 文言の無い `<input type="checkbox">`
+pub fn check_only(
+    id: impl Into<ElementId>,
+    checked: bool,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .group(CHECK_GROUP)
+        .flex_none()
+        .cursor_pointer()
+        .child(native_check_box(checked, CHECK_GROUP))
+        .on_click(move |_, window, cx| on_change(&!checked, window, cx))
 }
 
 /// .empty-state
@@ -433,4 +487,156 @@ pub fn rich_hint(parts: &[Seg]) -> Div {
         .text_color(t::text_muted())
         .line_height(relative(1.45))
         .child(rich_text(parts, t::text_muted()))
+}
+
+/// `<input type="number" min max step>` の上下ボタン（stepUp / stepDown）の計算。
+/// 空や読めない値は 0 として扱い、min を基準に step の倍数へそろえてから min / max に収める。
+#[derive(Debug, Clone, Copy)]
+pub struct NumSpec {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: f64,
+}
+
+impl NumSpec {
+    pub const fn new(min: Option<f64>, max: Option<f64>, step: f64) -> Self {
+        Self { min, max, step }
+    }
+
+    pub fn stepped(&self, current: &str, up: bool) -> String {
+        let v: f64 = current.trim().parse().unwrap_or(0.0);
+        let base = self.min.unwrap_or(0.0);
+        let n = (v - base) / self.step;
+        let near = n.round();
+        let n = if (n - near).abs() < 1e-9 { near } else { n };
+        let k = if up {
+            if n.fract() == 0.0 { n + 1.0 } else { n.ceil() }
+        } else if n.fract() == 0.0 {
+            n - 1.0
+        } else {
+            n.floor()
+        };
+        let mut out = base + k * self.step;
+        if let Some(min) = self.min {
+            out = out.max(min);
+        }
+        if let Some(max) = self.max {
+            out = out.min(max);
+        }
+        let out = (out * 1e6).round() / 1e6;
+        if out.fract() == 0.0 {
+            format!("{}", out as i64)
+        } else {
+            format!("{out}")
+        }
+    }
+}
+
+const NUM_GROUP: &str = "native-number";
+
+/// Chromium の数値入力欄の上下ボタン（マウスが乗っているか入力中だけ出る・右端 15px）
+fn spin_button(
+    id: &'static str,
+    state: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    spec: NumSpec,
+    focused: bool,
+    on_commit: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
+) -> Div {
+    let half = |up: bool| {
+        let state = state.clone();
+        let on_commit = on_commit.clone();
+        div()
+            .id((id, up as usize))
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui_kit::rgb(0xffffff))
+            .hover(|s| s.bg(gpui_kit::rgb(0xe5e5e5)))
+            .active(|s| s.bg(gpui_kit::rgb(0xc4c4c4)))
+            .text_size(px(6.))
+            .line_height(relative(1.))
+            .text_color(gpui_kit::rgb(0x505050))
+            .child(if up { "▲" } else { "▼" })
+            .on_click(move |_, window, cx| {
+                let now = state.read(cx).value().to_string();
+                let next = spec.stepped(&now, up);
+                state.update(cx, |s, cx| {
+                    s.set_value(next, window, cx);
+                    s.focus(window, cx);
+                });
+                if let Some(f) = on_commit.as_ref() {
+                    f(window, cx);
+                }
+            })
+    };
+    let spin = div()
+        .flex_none()
+        .w(px(15.))
+        .h(px(18.))
+        .flex()
+        .flex_col()
+        .child(half(true))
+        .child(half(false));
+    if focused {
+        spin
+    } else {
+        spin.invisible().group_hover(NUM_GROUP, |s| s.visible())
+    }
+}
+
+/// `<input type="number" class="input">`。上下キーでも 1 段ずつ変わる。
+/// `on_commit` は app.js でこの欄の change に saveNow が付いているときだけ渡す。
+pub fn number_input(
+    id: &'static str,
+    state: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    spec: NumSpec,
+    on_commit: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    use gpui_kit::Focusable;
+    let focused = state.focus_handle(cx).is_focused(window);
+    let st = state.clone();
+    let commit = on_commit.clone();
+    div()
+        .id(id)
+        .group(NUM_GROUP)
+        .child(input(state).suffix(spin_button(id, state, spec, focused, on_commit)))
+        .capture_key_down(move |ev, window, cx| {
+            let up = match ev.keystroke.key.as_str() {
+                "up" => true,
+                "down" => false,
+                _ => return,
+            };
+            let now = st.read(cx).value().to_string();
+            let next = spec.stepped(&now, up);
+            st.update(cx, |s, cx| s.set_value(next, window, cx));
+            if let Some(f) = commit.as_ref() {
+                f(window, cx);
+            }
+            cx.stop_propagation();
+        })
+}
+
+#[cfg(test)]
+mod num_tests {
+    use super::NumSpec;
+
+    #[test]
+    fn step_up_down() {
+        let n = NumSpec::new(Some(300.), Some(5000.), 100.);
+        assert_eq!(n.stepped("1500", true), "1600");
+        assert_eq!(n.stepped("1500", false), "1400");
+        assert_eq!(n.stepped("5000", true), "5000");
+        assert_eq!(n.stepped("", true), "300");
+        assert_eq!(n.stepped("1550", true), "1600");
+        assert_eq!(n.stepped("1550", false), "1500");
+        let o = NumSpec::new(Some(0.2), Some(1.), 0.05);
+        assert_eq!(o.stepped("0.5", true), "0.55");
+        assert_eq!(o.stepped("", false), "0.2");
+        let x = NumSpec::new(None, None, 1.);
+        assert_eq!(x.stepped("-3", false), "-4");
+        assert_eq!(x.stepped("", true), "1");
+    }
 }

@@ -3,7 +3,7 @@
 //! 下: 登録済み一覧（チャンネルはサーバーごとのグループ、フレンドはカード）。
 //! 入力の検査・保存の仕方は ui/app.js（btnChSave / btnFrSave / saveTargetsList）と同じ。
 
-use super::dashboard::{input_select, Opt, OptSelect};
+use super::dashboard::{input_select, new_opt_select, Opt, OptSelect};
 use super::fields::{gen_id, join_csv, plain_input, set_text, split_csv, text_of};
 use super::store::{is_friend, target_display_name, AppStore, ToastLevel};
 use super::theme as t;
@@ -11,7 +11,6 @@ use super::widgets::{self, field3, form_grid_3, input, tag_badge, BtnKind, TagKi
 use crate::config::{DiscordTarget, DiscordTargetKind};
 use crate::ipc::ClientCommand;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::select::{SearchableVec, SelectState};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, rgb, rgba, Context, Div, Entity, FontWeight, Hsla, Window};
 
@@ -670,17 +669,14 @@ impl FriendsTab {
                 }
             }),
         );
-        let kind = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(vec![
-                    Opt::new("dm", "DM（ダイレクトメッセージ）"),
-                    Opt::new("mention", "メンション（<@ユーザーID> 付与）"),
-                ]),
-                None,
-                window,
-                cx,
-            )
-        });
+        let kind = new_opt_select(
+            vec![
+                Opt::new("dm", "DM（ダイレクトメッセージ）"),
+                Opt::new("mention", "メンション（<@ユーザーID> 付与）"),
+            ],
+            window,
+            cx,
+        );
         kind.update(cx, |s, cx| {
             s.set_selected_value(&"dm".to_string(), window, cx)
         });

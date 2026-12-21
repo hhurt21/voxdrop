@@ -3,7 +3,7 @@
 //! ⑤ゲーム別自動プロファイル。保存のタイミングは app.js と同じ（change に saveNow が付いている部品だけすぐ保存）。
 
 use super::commands::{field, form_grid};
-use super::dashboard::{input_select, Opt, OptSelect};
+use super::dashboard::{input_select, new_opt_select, Opt, OptSelect};
 use super::dm_tts::parse_int_js;
 use super::fields::{gen_id, join_csv, plain_input, set_text, split_csv, text_of, ConfigField};
 use super::store::{target_display_name, AppStore, ToastLevel};
@@ -11,9 +11,8 @@ use super::theme as t;
 use super::widgets::{self, input, rich_text, BtnKind, Seg};
 use crate::config::{AppConfig, DictionaryEntry, GameProfile, SendMethod, SpeechStyle};
 use crate::ipc::ClientCommand;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent};
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, relative, Context, Entity, Subscription, Window};
 
@@ -129,7 +128,7 @@ fn opt_select(
 ) -> Entity<OptSelect> {
     let items: Vec<Opt> = options.iter().map(|(v, l)| Opt::new(*v, *l)).collect();
     let first = options[0].0.to_string();
-    let state = cx.new(|cx| SelectState::new(SearchableVec::new(items), None, window, cx));
+    let state = new_opt_select(items, window, cx);
     state.update(cx, |s, cx| s.set_selected_value(&first, window, cx));
     state
 }
@@ -451,7 +450,16 @@ impl GuardTab {
 }
 
 impl Render for GuardTab {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 待機時間の上下ボタンは change と同じくすぐ保存（app.js countdownMs の change → saveNow）
+        let this = cx.entity();
+        let countdown_commit: std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> =
+            std::rc::Rc::new(move |_, cx| {
+                this.update(cx, |tab, cx| {
+                    tab.countdown_saved = text_of(&tab.countdown_ms.state, cx);
+                    tab.store.update(cx, |s, _| s.save_now());
+                })
+            });
         let Some(cfg) = self.store.read(cx).config.clone() else {
             return div();
         };
@@ -567,7 +575,7 @@ impl Render for GuardTab {
                 form_grid()
                     .mt(px(12.))
                     .child(field("許可プロセス名（カンマ区切り）", input(&self.allowed.state)))
-                    .child(field("クリップボード復元待機 (ms)", input(&self.clipboard_delay.state))),
+                    .child(field("クリップボード復元待機 (ms)", widgets::number_input("clipboardDelay", &self.clipboard_delay.state, widgets::NumSpec::new(Some(20.), Some(500.), 1.), None, window, cx))),
             );
 
         // ③ 動作確認ツール
@@ -600,7 +608,7 @@ impl Render for GuardTab {
                             .items_center()
                             .gap(px(4.))
                             .child("遅延(秒):")
-                            .child(div().w(px(72.)).text_color(t::text()).child(input(&self.test_delay))),
+                            .child(div().w(px(72.)).text_color(t::text()).child(widgets::number_input("testDelaySec", &self.test_delay, widgets::NumSpec::new(Some(0.), Some(10.), 1.), None, window, cx))),
                     ),
             )
             .child(
@@ -646,7 +654,7 @@ impl Render for GuardTab {
                             .items_center()
                             .gap(px(4.))
                             .child("待機時間 (ms):")
-                            .child(div().w(px(110.)).text_color(t::text()).child(input(&self.countdown_ms.state))),
+                            .child(div().w(px(110.)).text_color(t::text()).child(widgets::number_input("countdownMs", &self.countdown_ms.state, widgets::NumSpec::new(Some(300.), Some(5000.), 100.), Some(countdown_commit.clone()), window, cx))),
                     ),
             );
 
@@ -704,28 +712,28 @@ impl Render for GuardTab {
                             widgets::row()
                                 .flex_none()
                                 // 文言の無い有効 / 無効のチェック
-                                .child(
-                                    Checkbox::new(("gp-enabled", i))
-                                        .checked(gp.enabled)
-                                        .on_click(move |v: &bool, _, cx| {
-                                            let v = *v;
-                                            let id = id_en.clone();
-                                            s_en.update(cx, |s, cx| {
-                                                s.edit_config_and_save(
-                                                    |c| {
-                                                        if let Some(p) = c
-                                                            .game_profiles
-                                                            .iter_mut()
-                                                            .find(|p| p.id == id)
-                                                        {
-                                                            p.enabled = v;
-                                                        }
-                                                    },
-                                                    cx,
-                                                )
-                                            })
-                                        }),
-                                )
+                                .child(widgets::check_only(
+                                    ("gp-enabled", i),
+                                    gp.enabled,
+                                    move |v: &bool, _, cx| {
+                                        let v = *v;
+                                        let id = id_en.clone();
+                                        s_en.update(cx, |s, cx| {
+                                            s.edit_config_and_save(
+                                                |c| {
+                                                    if let Some(p) = c
+                                                        .game_profiles
+                                                        .iter_mut()
+                                                        .find(|p| p.id == id)
+                                                    {
+                                                        p.enabled = v;
+                                                    }
+                                                },
+                                                cx,
+                                            )
+                                        })
+                                    },
+                                ))
                                 .child(widgets::button(
                                     ("gp-edit", i),
                                     "編集",
@@ -769,9 +777,9 @@ impl Render for GuardTab {
                     .child(field("文体プリセット（LLM補正時）", input_select(&self.gp_style)))
                     .child(
                         widgets::row()
-                            .child(field("HUD X:", input(&self.gp_x)).flex_1())
-                            .child(field("HUD Y:", input(&self.gp_y)).flex_1())
-                            .child(field("透明度 (0.2〜1.0):", input(&self.gp_opacity)).flex_1()),
+                            .child(field("HUD X:", widgets::number_input("gpOverlayX", &self.gp_x, widgets::NumSpec::new(None, None, 1.), None, window, cx)).flex_1())
+                            .child(field("HUD Y:", widgets::number_input("gpOverlayY", &self.gp_y, widgets::NumSpec::new(None, None, 1.), None, window, cx)).flex_1())
+                            .child(field("透明度 (0.2〜1.0):", widgets::number_input("gpOverlayOpacity", &self.gp_opacity, widgets::NumSpec::new(Some(0.2), Some(1.), 0.05), None, window, cx)).flex_1()),
                     ),
             )
             .child(
