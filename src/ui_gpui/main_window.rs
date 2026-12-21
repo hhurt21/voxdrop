@@ -4,8 +4,11 @@
 
 use super::commands::CommandsTab;
 use super::dashboard::Dashboard;
+use super::diagnostics::DiagnosticsTab;
 use super::dictionary::DictionaryTab;
 use super::guard::GuardTab;
+use super::local_llm::LocalLlmTab;
+use super::settings::SettingsTab;
 use super::discord_link::DiscordLinkTab;
 use super::dm_tts::DmTtsTab;
 use super::targets::{ChannelsTab, FriendsTab};
@@ -13,9 +16,10 @@ use super::store::{AppStore, Tab, ToastLevel};
 use super::theme as t;
 use super::widgets::{self, pill, BtnKind, PillKind};
 use crate::ipc::ClientCommand;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, relative, AnyElement, Context, Entity, FontWeight, SharedString, Window,
+    div, px, relative, AnyElement, Context, Entity, FontWeight, SharedString, Subscription, Window,
 };
 
 pub struct MainWindow {
@@ -28,6 +32,13 @@ pub struct MainWindow {
     commands: Entity<CommandsTab>,
     dictionary: Entity<DictionaryTab>,
     guard: Entity<GuardTab>,
+    diagnostics: Entity<DiagnosticsTab>,
+    local_llm: Entity<LocalLlmTab>,
+    settings: Entity<SettingsTab>,
+    /// window.prompt の入力欄
+    dialog_input: Entity<InputState>,
+    seen_dialog_rev: u64,
+    _subs: Vec<Subscription>,
 }
 
 /// サイドバーの並び（セクション見出し込み、index.html と同じ順番・同じ表示名）
@@ -69,6 +80,33 @@ impl MainWindow {
         let commands = cx.new(|cx| CommandsTab::new(store.clone(), window, cx));
         let dictionary = cx.new(|cx| DictionaryTab::new(store.clone(), window, cx));
         let guard = cx.new(|cx| GuardTab::new(store.clone(), window, cx));
+        let diagnostics = cx.new(|cx| DiagnosticsTab::new(store.clone(), window, cx));
+        let local_llm = cx.new(|cx| LocalLlmTab::new(store.clone(), window, cx));
+        let settings = cx.new(|cx| SettingsTab::new(store.clone(), window, cx));
+        let dialog_input = cx.new(|cx| InputState::new(window, cx));
+        let mut subs = Vec::new();
+        // 確認・入力の枠が開いたら、入力欄に初期値を入れてカーソルを置く
+        subs.push(cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
+            let (rev, prompt) = {
+                let s = store.read(cx);
+                (s.dialog_rev, s.dialog.as_ref().and_then(|d| d.prompt.clone()))
+            };
+            if rev != this.seen_dialog_rev {
+                this.seen_dialog_rev = rev;
+                if let Some(p) = prompt {
+                    this.dialog_input.update(cx, |s, cx| {
+                        s.set_value(p, window, cx);
+                        s.focus(window, cx);
+                    });
+                }
+            }
+        }));
+        subs.push(cx.subscribe_in(&dialog_input, window, |this, state, ev: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                let text = state.read(cx).value().to_string();
+                this.store.update(cx, |s, cx| s.confirm_dialog(text, cx));
+            }
+        }));
         Self {
             store,
             dashboard,
@@ -79,6 +117,12 @@ impl MainWindow {
             commands,
             dictionary,
             guard,
+            diagnostics,
+            local_llm,
+            settings,
+            dialog_input,
+            seen_dialog_rev: 0,
+            _subs: subs,
         }
     }
 
@@ -468,13 +512,99 @@ impl MainWindow {
             Tab::Commands => panel.child(self.commands.clone()).into_any_element(),
             Tab::Dictionary => panel.child(self.dictionary.clone()).into_any_element(),
             Tab::Guard => panel.child(self.guard.clone()).into_any_element(),
-            // 残りの 3 タブは Phase 4 で移す
-            _ => panel
-                .child(widgets::empty_state(
-                    "このタブは GPUI 版では準備中です（いまの版で設定できます）",
-                ))
-                .into_any_element(),
+            Tab::Diagnostics => panel.child(self.diagnostics.clone()).into_any_element(),
+            Tab::LocalLlm => panel.child(self.local_llm.clone()).into_any_element(),
+            Tab::Settings => panel.child(self.settings.clone()).into_any_element(),
         }
+    }
+
+    /// window.confirm / window.prompt の代わりの枠（画面の上の中央。開いている間は画面を触れない）
+    fn render_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let d = self.store.read(cx).dialog.clone()?;
+        let (st_ok, st_cancel, st_esc) = (self.store.clone(), self.store.clone(), self.store.clone());
+        let input = self.dialog_input.clone();
+        let ink: gpui_kit::Hsla = gpui_kit::rgb(0x1f1f1f).into();
+        let blue: gpui_kit::Hsla = gpui_kit::rgb(0x0b57d0).into();
+        Some(
+            div()
+                .id("js-dialog-layer")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .flex()
+                .flex_col()
+                .items_center()
+                .on_key_down(move |ev, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        st_esc.update(cx, |s, cx| s.cancel_dialog(cx));
+                    }
+                })
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .w(px(448.))
+                        .bg(gpui_kit::rgb(0xffffff))
+                        .text_color(ink)
+                        .rounded(px(8.))
+                        .shadow_lg()
+                        .pt(px(20.))
+                        .px(px(24.))
+                        .pb(px(16.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .child(div().text_size(px(13.)).child(d.message.clone()))
+                        .when(d.prompt.is_some(), |el| {
+                            el.child(
+                                Input::new(&self.dialog_input)
+                                    .text_size(px(13.))
+                                    .bg(gpui_kit::rgb(0xffffff))
+                                    .text_color(ink)
+                                    .border_color(gpui_kit::rgb(0x767676)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .id("js-dialog-ok")
+                                        .px(px(16.))
+                                        .py(px(6.))
+                                        .rounded_full()
+                                        .bg(blue)
+                                        .text_color(gpui_kit::rgb(0xffffff))
+                                        .text_size(px(13.))
+                                        .cursor_pointer()
+                                        .child("OK")
+                                        .on_click(move |_, _, cx| {
+                                            let text = input.read(cx).value().to_string();
+                                            st_ok.update(cx, |s, cx| s.confirm_dialog(text, cx));
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id("js-dialog-cancel")
+                                        .px(px(16.))
+                                        .py(px(6.))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(gpui_kit::rgb(0x747775))
+                                        .text_color(blue)
+                                        .text_size(px(13.))
+                                        .cursor_pointer()
+                                        .child("キャンセル")
+                                        .on_click(move |_, _, cx| st_cancel.update(cx, |s, cx| s.cancel_dialog(cx))),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -564,5 +694,6 @@ impl Render for MainWindow {
                     .child(self.render_tab(cx)),
             )
             .child(self.render_toasts(cx))
+            .children(self.render_dialog(cx))
     }
 }

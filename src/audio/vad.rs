@@ -321,6 +321,7 @@ impl VadSegmenter {
     }
 
     /// Single-path compatibility wrapper.
+    #[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
     pub fn push_frame_with_prob(
         &mut self,
         samples: &[f32],

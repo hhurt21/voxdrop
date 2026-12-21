@@ -81,6 +81,7 @@ impl AudioDenoiser {
 
     /// Processes mono 48 kHz `f32` (-1.0..=1.0) samples.
     /// Returns `(processed_48k_samples, max_neural_vad_prob, rnnoise_active)`.
+    #[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
     pub fn process(&mut self, samples_48k: &[f32]) -> (Vec<f32>, f32, bool) {
         let (vad_48k, _stt_48k, prob, active) = self.process_internal(samples_48k, false);
         (vad_48k, prob, active)

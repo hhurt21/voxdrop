@@ -1891,10 +1891,12 @@ pub fn build_catalog_inventory_ex(
     out
 }
 
+#[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
 pub fn delete_model_from_disk(models_dir: &Path, model_id: &str) -> Result<u64, String> {
     delete_model_from_disk_ex(models_dir, Path::new("."), model_id)
 }
 
+#[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
 pub fn delete_model_from_disk_ex(
     models_dir: &Path,
     data_dir: &Path,

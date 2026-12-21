@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-# 既定の画面（WebView2）。GPUI 版だけをビルドするときは外れる（feature `ui-wry`）
+# いままでの画面（WebView2）。feature `ui-wry` のときだけ使う
 tao = { version = "0.34", optional = true }
 wry = { version = "0.53", optional = true }
 tray-icon = "0.21"
@@ -23,17 +23,17 @@ encoding_rs = "0.8"
 # v1.10.0 Mecari: standalone Wasm runtime and .xz model decompression
 wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 lzma-rs = "0.3"
-# GPUI 移行 Phase 1〜（feature `ui-gpui`）。gpui-kit は gpui と gpui-component の組み合わせを固定して読み込む
+# GPUI の画面（feature `ui-gpui`、既定）。gpui-kit は gpui と gpui-component の組み合わせを固定して読み込む
 gpui-kit = { version = "=1.1.0", optional = true, default-features = false, features = ["gpui-pre", "component", "assets"] }
 async-channel = { version = "2", optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 
 [features]
-default = ["ui-wry"]
-# いままでの tao + wry（WebView2）の画面
+default = ["ui-gpui"]
+# いままでの tao + wry（WebView2）の画面。
+# `cargo build --release --no-default-features --features ui-wry` でビルドする（ui-gpui と両方入れると GPUI 版になる）
 ui-wry = ["dep:tao", "dep:wry"]
-# GPUI の画面（移行中。Phase 1 はシェル＋ダッシュボード＋ミニ HUD）。
-# `cargo build --release --no-default-features --features ui-gpui`（Rust 1.100 以降が必要）
+# GPUI の画面（既定。Rust 1.100 以降が必要）
 ui-gpui = ["dep:gpui-kit", "dep:async-channel", "dep:raw-window-handle"]
 # 日本語辞書（IPADIC 46 MB）を exe に埋め込む。普段は埋め込まず、dict/ipadic を梱包の圧縮部分に入れる。
 # 辞書ファイルを作り直すときだけ `cargo build --release --features embed-dict` し、

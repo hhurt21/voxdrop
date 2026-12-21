@@ -9,13 +9,16 @@
 
 mod commands;
 mod dashboard;
+mod diagnostics;
 mod dictionary;
 mod discord_link;
 mod dm_tts;
 mod fields;
 mod guard;
+mod local_llm;
 mod main_window;
 mod overlay;
+mod settings;
 mod store;
 mod targets;
 mod theme;

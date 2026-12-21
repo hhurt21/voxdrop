@@ -154,7 +154,16 @@ pub fn outer_position(hwnd: isize) -> Option<(i32, i32)> {
 /// `<input type="file" accept=".txt">` と同じ Windows 標準の「開く」ダイアログ（.txt とすべてのファイル）。
 /// Chromium と同じく別スレッドで開き、親の窓を指定する。キャンセルなら None。
 pub fn pick_txt_file(owner: isize) -> Option<std::path::PathBuf> {
-    use windows::core::w;
+    pick_file(owner, "テキスト ドキュメント (*.txt)", "*.txt")
+}
+
+/// `<input type="file" accept=".json">` と同じ「開く」ダイアログ（.json とすべてのファイル）
+pub fn pick_json_file(owner: isize) -> Option<std::path::PathBuf> {
+    pick_file(owner, "JSON ファイル (*.json)", "*.json")
+}
+
+fn pick_file(owner: isize, type_name: &str, type_spec: &str) -> Option<std::path::PathBuf> {
+    use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
@@ -162,14 +171,16 @@ pub fn pick_txt_file(owner: isize) -> Option<std::path::PathBuf> {
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
 
+    let name = HSTRING::from(type_name);
+    let spec = HSTRING::from(type_spec);
     unsafe {
         let inited = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let result = (|| -> windows::core::Result<std::path::PathBuf> {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
             let specs = [
                 COMDLG_FILTERSPEC {
-                    pszName: w!("テキスト ドキュメント (*.txt)"),
-                    pszSpec: w!("*.txt"),
+                    pszName: PCWSTR(name.as_ptr()),
+                    pszSpec: PCWSTR(spec.as_ptr()),
                 },
                 COMDLG_FILTERSPEC {
                     pszName: w!("すべてのファイル (*.*)"),
@@ -189,5 +200,75 @@ pub fn pick_txt_file(owner: isize) -> Option<std::path::PathBuf> {
             CoUninitialize();
         }
         result.ok().filter(|p| !p.as_os_str().is_empty())
+    }
+}
+
+/// ユーザーの「ダウンロード」フォルダ
+fn downloads_dir() -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Downloads, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const core::ffi::c_void));
+        s.map(std::path::PathBuf::from)
+    }
+}
+
+/// Chromium のダウンロードと同じく「ダウンロード」フォルダへ保存する。
+/// 同じ名前があれば「名前 (1).拡張子」のように番号を付ける。保存先を返す。
+pub fn save_to_downloads(file_name: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    let dir = downloads_dir().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "ダウンロード フォルダが見つかりません")
+    })?;
+    let path = unique_path(&dir, file_name, |p| p.exists());
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
+/// `dir/name`、あれば `dir/stem (1).ext`、`dir/stem (2).ext` …
+pub fn unique_path(
+    dir: &std::path::Path,
+    file_name: &str,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> std::path::PathBuf {
+    let first = dir.join(file_name);
+    if !exists(&first) {
+        return first;
+    }
+    let (stem, ext) = match file_name.rfind('.') {
+        Some(i) if i > 0 => (&file_name[..i], &file_name[i..]),
+        _ => (file_name, ""),
+    };
+    (1..)
+        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .find(|p| !exists(p))
+        .unwrap_or(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unique_path;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn numbered_download_names() {
+        let dir = Path::new("C:/Users/a/Downloads");
+        let taken = |n: usize| {
+            move |p: &Path| {
+                (0..n).any(|i| {
+                    let name = if i == 0 {
+                        "voxdrop-backup-v1.6.json".to_string()
+                    } else {
+                        format!("voxdrop-backup-v1.6 ({i}).json")
+                    };
+                    p == dir.join(name)
+                })
+            }
+        };
+        assert_eq!(unique_path(dir, "voxdrop-backup-v1.6.json", taken(0)), dir.join("voxdrop-backup-v1.6.json"));
+        assert_eq!(unique_path(dir, "voxdrop-backup-v1.6.json", taken(1)), dir.join("voxdrop-backup-v1.6 (1).json"));
+        assert_eq!(unique_path(dir, "voxdrop-backup-v1.6.json", taken(3)), PathBuf::from(dir).join("voxdrop-backup-v1.6 (3).json"));
+        assert_eq!(unique_path(dir, "noext", |p: &Path| p == dir.join("noext")), dir.join("noext (1)"));
     }
 }

@@ -169,7 +169,7 @@ cargo build --release --bins
 
 - 日本語辞書（IPADIC）は exe に埋め込まず、`dict\ipadic\` のファイルを圧縮して同梱します。`dict\ipadic\` が無いときは、一度だけ `cargo build --release --features embed-dict` を実行し、`target\release\build\lindera-ipadic-*\out\lindera-ipadic\` の中身を `dict\ipadic\` へ写してください。
 - 最後の引数に `.\models\ggml-large-v3-turbo-q8_0.bin` を渡すと、モデルを同梱した 1 本完結版（約 850 MB）になります。
-- GPUI 版の画面（WebView2 を使わない版、移行中）は `cargo build --release --no-default-features --features ui-gpui` でビルドします（Rust 1.100 以降が必要）。いまはダッシュボードとミニ HUD だけが GPUI で、ほかのタブは準備中です。
+- 画面は GPUI 版（WebView2 を使わない版）が既定です。`cargo build --release` でビルドします（Rust 1.100 以降が必要）。いままでの WebView2 版は `cargo build --release --no-default-features --features ui-wry` でビルドできます。
 
 ---
 

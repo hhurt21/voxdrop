@@ -65,6 +65,7 @@ pub trait SSort<T> {
     {
         self.ssort_by(|a, b| a.cmp(b))
     }
+    #[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
     fn ssort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) {
         self.ssort_by(|a, b| f(a).cmp(&f(b)))
     }

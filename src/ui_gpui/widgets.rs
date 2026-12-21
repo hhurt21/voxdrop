@@ -489,6 +489,50 @@ pub fn rich_hint(parts: &[Seg]) -> Div {
         .child(rich_text(parts, t::text_muted()))
 }
 
+/// `.ab-result.show`（`.err` は赤）。中身の改行は HTML と同じく空白になる
+pub fn result_box(text: impl Into<SharedString>, err: bool) -> Div {
+    let (bg, border): (Hsla, Hsla) = if err {
+        (gpui_kit::rgba(0xda373c24).into(), gpui_kit::rgba(0xda373c73).into())
+    } else {
+        (gpui_kit::rgba(0x5865f21f).into(), gpui_kit::rgba(0x5865f266).into())
+    };
+    div()
+        .mt(px(8.))
+        .py(px(7.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_size(px(12.5))
+        .child(text.into())
+}
+
+/// CSS の `repeat(auto-fill|auto-fit, minmax(min, 1fr))` の列数（`width` は並べる箱の幅）
+pub fn auto_cols(width: f32, min: f32, gap: f32) -> usize {
+    (((width + gap) / (min + gap)).floor() as usize).max(1)
+}
+
+/// タブの中のカードの中身の幅（窓の幅 − サイドバー 210 − .tab-panel の左右 36 − .card の左右 32 と枠 2）
+pub fn card_inner_width(window: &Window) -> f32 {
+    let w: f32 = window.viewport_size().width.into();
+    (w - 210. - 36. - 34.).max(200.)
+}
+
+/// `<select style="width: auto">` の幅（いちばん長い項目の文字幅 + 左右の余白 + ▼）。
+/// Chromium は文字を測るが、ここでは全角 1 字 = 13px・半角 1 字 ≒ 7px で見積もる
+pub fn auto_select_width<'a>(labels: impl IntoIterator<Item = &'a str>) -> f32 {
+    let text = labels
+        .into_iter()
+        .map(|l| {
+            l.chars()
+                .map(|c| if (c as u32) < 0x2000 { 7.2 } else { 13. })
+                .sum::<f32>()
+        })
+        .fold(0f32, f32::max);
+    text + 20. + 2. + 22.
+}
+
 /// `<input type="number" min max step>` の上下ボタン（stepUp / stepDown）の計算。
 /// 空や読めない値は 0 として扱い、min を基準に step の倍数へそろえてから min / max に収める。
 #[derive(Debug, Clone, Copy)]
@@ -636,6 +680,10 @@ mod num_tests {
         assert_eq!(o.stepped("0.5", true), "0.55");
         assert_eq!(o.stepped("", false), "0.2");
         let x = NumSpec::new(None, None, 1.);
+        // auto-fill / auto-fit の列数
+        assert_eq!(super::auto_cols(1000., 310., 10.), 3);
+        assert_eq!(super::auto_cols(300., 310., 10.), 1);
+        assert_eq!(super::auto_cols(630., 310., 10.), 2);
         assert_eq!(x.stepped("-3", false), "-4");
         assert_eq!(x.stepped("", true), "1");
     }
