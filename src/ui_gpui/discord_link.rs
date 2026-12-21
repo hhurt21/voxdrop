@@ -443,6 +443,8 @@ impl Render for DiscordLinkTab {
                             .text_color(t::text_muted())
                             .child(*voice),
                     )
+                    .tab_index(0)
+                    .focus_visible(|s| s.shadow(widgets::focus_ring()))
                     .on_click(cx.listener(move |this, _, _, cx| this.remote(action, cx)))
             });
         let remote_card = widgets::card()

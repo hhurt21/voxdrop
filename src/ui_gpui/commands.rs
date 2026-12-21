@@ -162,8 +162,7 @@ impl Render for PhraseEditor {
                         .line_height(relative(1.4))
                         .child(word)
                         .child(
-                            div()
-                                .id(("phrase-del", idx))
+                            widgets::titled(widgets::tabbable(div().id(("phrase-del", idx))), "削除")
                                 .text_size(px(13.))
                                 .line_height(relative(1.))
                                 .px(px(2.))

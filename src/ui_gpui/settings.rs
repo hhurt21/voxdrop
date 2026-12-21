@@ -981,9 +981,13 @@ impl SettingsTab {
 
     fn pipeline_card(&self, cfg: &AppConfig, window: &Window, cx: &mut Context<Self>) -> Div {
         let acc = &cfg.stt.accuracy;
-        let (badge, ngram) = {
+        let (badge, ngram, spk_title) = {
             let s = self.store.read(cx);
-            (s.speaker_badge.clone(), s.ngram_label.clone())
+            (
+                s.speaker_badge.clone(),
+                s.ngram_label.clone(),
+                s.speaker_title.clone(),
+            )
         };
         let spk = self.slider_value(SliderId::SpeakerThreshold, cx);
         let wsola = self.slider_value(SliderId::WsolaRate, cx);
@@ -1096,15 +1100,20 @@ impl SettingsTab {
                             .justify_between()
                             .flex_wrap()
                             .child(
-                                widgets::row().child(pill(badge.0, badge.1)).child(
-                                    widgets::small_label()
-                                        .flex()
-                                        .flex_row()
-                                        .items_baseline()
-                                        .gap(px(4.))
-                                        .child("照合しきい値:")
-                                        .child(widgets::strong(format!("{:.2}", spk))),
-                                ),
+                                widgets::row()
+                                    .child(widgets::titled(
+                                        pill(badge.0, badge.1).id("speakerStatusBadge"),
+                                        spk_title,
+                                    ))
+                                    .child(
+                                        widgets::small_label()
+                                            .flex()
+                                            .flex_row()
+                                            .items_baseline()
+                                            .gap(px(4.))
+                                            .child("照合しきい値:")
+                                            .child(widgets::strong(format!("{:.2}", spk))),
+                                    ),
                             )
                             .child(
                                 widgets::row()
@@ -1547,6 +1556,8 @@ impl SettingsTab {
                                     .when(active, |d| d.bg(t::accent()).border_color(t::accent()).text_color(t::white()))
                                     .when(!active, |d| d.border_color(t::border()).text_color(t::text_muted()))
                                     .child(*label)
+                                    .tab_index(0)
+                                    .focus_visible(|s| s.shadow(widgets::focus_ring()))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.active_cat = key;
                                         // app.js は一覧を作り直す（URL修正の入力も元に戻る）
@@ -1751,7 +1762,13 @@ impl SettingsTab {
                 // .pill.danger の色指定は無い（ふつうの pill）
                 _ => ("🔴 不可", PillKind::Plain),
             };
-            badges.push(pill(text, kind).into_any_element());
+            badges.push(
+                widgets::titled(
+                    pill(text, kind).id(ElementId::Name(format!("health-{}", m.id).into())),
+                    m.health_message.clone(),
+                )
+                .into_any_element(),
+            );
         }
         let fit_ok = m.pc_fit_badge.contains("推奨") || m.pc_fit_badge.contains("最適");
         badges.push(
