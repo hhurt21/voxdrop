@@ -6041,11 +6041,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let p = proxy.clone();
                             let to_download: Vec<String> = bundle
                                 .model_ids
-                                .into_iter()
+                                .iter()
                                 .filter(|mid| {
                                     merged
                                         .iter()
-                                        .find(|r| &r.entry.id == mid)
+                                        .find(|r| &r.entry.id == *mid)
                                         .map(|r| {
                                             !r.entry.bundled_default
                                                 && stt::catalog::find_matched_path_in_dirs(&m_dirs, &r.entry)
@@ -6053,18 +6053,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         })
                                         .unwrap_or(false)
                                 })
+                                .cloned()
                                 .collect();
                             if to_download.is_empty() {
-                                for mid in ["dpdfnet-16k", "gtcrn-16k", "whisper-large-v3-q8", "qwen3-asr-0.6b-int8", "parakeet-ja-int8"] {
-                                    if bundle_id == "best_accuracy" && (mid == "whisper-large-v3-q8" || mid == "dpdfnet-16k") {
-                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &ui, &proxy);
-                                    } else if bundle_id == "balanced_standard" && (mid == "qwen3-asr-0.6b-int8" || mid == "dpdfnet-16k") {
-                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &ui, &proxy);
-                                    } else if bundle_id == "lightweight_game" && (mid == "parakeet-ja-int8" || mid == "gtcrn-16k") {
-                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &ui, &proxy);
-                                    } else if bundle_id == "cpu_laptop" && (mid == "qwen3-asr-0.6b-int8" || mid == "gtcrn-16k") {
-                                        let _ = apply_model_auto_preset_for_state(&mut state, mid, &audio_ctrl, &ui, &proxy);
-                                    }
+                                for mid in &bundle.model_ids {
+                                    let _ = apply_model_auto_preset_for_state(
+                                        &mut state,
+                                        mid,
+                                        &audio_ctrl,
+                                        &ui,
+                                        &proxy,
+                                    );
                                 }
                             } else {
                                 ui.emit(
@@ -6079,11 +6078,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 );
                                 thread::spawn(move || {
                                     for mid in to_download {
+                                        let dest_dir = if mid.starts_with("haas-ja-v1.5-")
+                                            && m_dir == stt::local::shared_models_dir()
+                                        {
+                                            stt::haas::haas_shared_dir()
+                                        } else {
+                                            m_dir.clone()
+                                        };
                                         let res = stt::downloader::download_model_into_with_data(
                                             &mid,
                                             None,
                                             None,
-                                            &m_dir,
+                                            &dest_dir,
                                             &data_dir,
                                             |id, pct, msg| {
                                                 let _ = p.send_event(UserEvent::ModelDownloadProgress {
@@ -6317,6 +6323,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ClientCommand::ApplyWizardRecommendation => {
                         let hw = gpu_diag::detect_hardware_profile(state.runtime_dir.as_deref());
                         state.config.stt.engine = hw.recommended_stt_engine.clone();
+                        if hw.recommended_stt_engine == "haas-gguf" {
+                            let avail = stt::haas::list_available_haas_models(
+                                &state.config.stt,
+                                state.runtime_dir.as_deref(),
+                            );
+                            if avail.iter().any(|m| m.eq_ignore_ascii_case(&hw.recommended_stt_model)) {
+                                state.config.stt.model_file = hw.recommended_stt_model.clone();
+                            } else {
+                                state.config.stt.model_file.clear();
+                            }
+                        } else if state.config.stt.model_file.to_ascii_lowercase().contains("haas") {
+                            state.config.stt.model_file.clear();
+                        }
                         state.config.noise_cancel.vad_engine = match hw.recommended_vad_noise.as_str() {
                             "gtcrn-16k" => NoiseEngineKind::Gtcrn16k,
                             _ => NoiseEngineKind::Rnnoise,

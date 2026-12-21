@@ -281,8 +281,57 @@ pub fn detect_hardware_profile(runtime_dir: Option<&Path>) -> HardwareProfile {
             .map(|d| d.join("models").join("dpdfnet2.onnx").is_file())
             .unwrap_or(false);
 
+    let haas_exe_ready =
+        crate::stt::haas::discover_haas_exe(&crate::config::SttConfig::default(), runtime_dir)
+            .is_some();
+
     let (rec_stt_engine, rec_stt_model, rec_vad_noise, rec_stt_noise, rec_llm, note) =
-        if is_on_battery || (gpu_vendor == "CPU" || vram_gb < 2.5) {
+        if haas_exe_ready {
+            if is_on_battery || (gpu_vendor == "CPU" && cpu_cores < 6) {
+                (
+                    "haas-gguf".into(),
+                    "haas-ja-v1.5-q4_k.gguf".into(),
+                    if dpdfnet_present { "gtcrn-16k" } else { "rnnoise" }.into(),
+                    "off-hpf".into(),
+                    "none".into(),
+                    format!(
+                        "{} ({:.1} GB VRAM / {}スレッド): Haas-ja-v1.5 (Q4_K) 省電力・高認識率構成（VRAM不要）",
+                        gpu_name, vram_gb, cpu_cores
+                    ),
+                )
+            } else if vram_gb >= 8.0 || cpu_cores >= 8 {
+                let llm_rec = if vram_gb >= 8.0 {
+                    "qwen3-4b-llm"
+                } else if vram_gb >= 4.0 {
+                    "qwen3-1.7b-llm"
+                } else {
+                    "none"
+                };
+                (
+                    "haas-gguf".into(),
+                    "haas-ja-v1.5-q8_0.gguf".into(),
+                    "rnnoise".into(),
+                    if dpdfnet_present { "dpdfnet-16k" } else { "rnnoise" }.into(),
+                    llm_rec.into(),
+                    format!(
+                        "{} ({:.1} GB VRAM / {}コア): Haas-ja-v1.5 (Q8_0・最高精度) + DPDFNet(12dB) 構成（VRAMをゲーム/LLMへ温存）",
+                        gpu_name, vram_gb, cpu_cores
+                    ),
+                )
+            } else {
+                (
+                    "haas-gguf".into(),
+                    "haas-ja-v1.5-q4_k.gguf".into(),
+                    "rnnoise".into(),
+                    if dpdfnet_present { "dpdfnet-16k" } else { "rnnoise" }.into(),
+                    if vram_gb >= 4.0 { "qwen3-1.7b-llm" } else { "none" }.into(),
+                    format!(
+                        "{} ({:.1} GB VRAM / {}コア): Haas-ja-v1.5 (Q4_K・バランス構成) + DPDFNet（VRAM不要で高精度）",
+                        gpu_name, vram_gb, cpu_cores
+                    ),
+                )
+            }
+        } else if is_on_battery || (gpu_vendor == "CPU" || vram_gb < 2.5) {
             (
                 "whisper-cpp".into(),
                 "whisper-large-v3-turbo-q8".into(),

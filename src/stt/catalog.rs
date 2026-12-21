@@ -1126,9 +1126,9 @@ pub fn build_recommended_bundles(
     models_dir: &Path,
     merged: &[ResolvedCatalogModel],
 ) -> Vec<RecommendedBundleDto> {
-    let best_bundle_id = if hw.is_on_battery || !hw.vulkan_available && hw.vram_gb < 1.5 {
+    let best_bundle_id = if hw.is_on_battery || (!hw.vulkan_available && hw.vram_gb < 1.5 && hw.cpu_cores < 6) {
         "cpu_laptop"
-    } else if hw.vram_gb >= 7.5 {
+    } else if hw.vram_gb >= 7.5 || hw.cpu_cores >= 8 {
         "best_accuracy"
     } else if hw.vram_gb >= 3.5 {
         "balanced_standard"
@@ -1139,51 +1139,51 @@ pub fn build_recommended_bundles(
     let defs: &[(&str, &str, &str, &[&str], &[&str], &str)] = &[
         (
             "best_accuracy",
-            "精度・滑舌最優先セット",
-            "専用VRAM 8GB 以上（Radeon / NVIDIA / Intel Arc 共通）",
-            &["whisper-large-v3-q8", "dpdfnet-16k"],
+            "精度・滑舌最優先セット (Haas Q8)",
+            "最上位ランク・多コアCPU / 専用VRAM 8GB 以上環境",
+            &["haas-ja-v1.5-q8", "dpdfnet-16k"],
             &[
-                "早口・長文・雑音下でも文脈復元と高精度文字起こしを最大化",
+                "日本語ASR最高峰 Haas-ja-v1.5 (Q8_0・CER 5.12%) で Whisper を上回る精度と句読点付与",
                 "DPDFNet (12 dB) で打鍵音を消しつつ語頭の子音削れを防止",
-                "CUDA不要で 8GB 以上の全 GPU (Vulkan) で高速動作",
+                "音声認識で GPU VRAM を使わないため、ゲームやローカルLLM補正 (Qwen3-4B) と余裕で共存",
             ],
-            "Vulkan有効・beam_size=5・無音パディング(200/300ms)・DPDFNet 12dB",
+            "Haas-ja-v1.5 (Q8_0)・intended出力・無音パディング(200/300ms)・DPDFNet 12dB",
         ),
         (
             "balanced_standard",
             "バランス標準セット（迷ったらこれ）",
-            "専用VRAM 4〜8GB（ゲーム同時起動・日常会話）",
-            &["whisper-large-v3-turbo-q8", "qwen3-asr-0.6b-int8", "dpdfnet-16k"],
+            "ゲーム同時起動・日常会話 (Haas Q4_K)",
+            &["haas-ja-v1.5-q4k", "dpdfnet-16k"],
             &[
-                "認識精度と応答速度のバランスが良くゲーム裏でも安定",
-                "追加容量を抑えつつ Whisper と Qwen3-ASR を切替・2パス比較可能",
-                "DPDFNet 16kHz + 通常会話プリセットで導入直後から高精度",
+                "軽量版 Haas-ja-v1.5 (Q4_K・約344MB) で高速・高精度かつ省メモリ動作",
+                "DPDFNet 16kHz でキーボード打鍵音・生活音を強力カット",
+                "GPU VRAM を一切消費せず、ミドルレンジPC・ゲーム裏でも安定",
             ],
-            "Vulkan/DirectML優先・通常会話プリセット・動的 initial_prompt ON",
+            "Haas-ja-v1.5 (Q4_K)・intended出力・DPDFNet 16kHz・無音パディング(200/300ms)",
         ),
         (
             "lightweight_game",
             "重量級ゲーム・超軽量セット",
-            "GPU負荷を抑えたい時 / VRAM 4GB未満",
-            &["parakeet-ja-int8", "gtcrn-16k"],
+            "GPU負荷ゼロ・ゲームFPS完全保護 (Haas Q4_K)",
+            &["haas-ja-v1.5-q4k", "gtcrn-16k"],
             &[
-                "ゲームのフレームレート低下・カクつきをほぼゼロに抑制",
+                "音声認識・ノイズ抑制ともに GPU 負荷を極限まで抑えゲームFPSを保護",
                 "16kHz直結の超軽量 GTCRN ノイズ抑制で遅延を最小化",
-                "短い報告・コールアウトを GPU をほぼ使わず瞬時に文字化",
+                "約344MBの Haas Q4_K で短い報告から長文まで高速・高精度に文字化",
             ],
-            "DirectML/CPU軽量設定・VRAM消費最小化・fastプリセット",
+            "Haas-ja-v1.5 (Q4_K)・GTCRN 16kHz・VRAM消費ゼロ構成",
         ),
         (
             "cpu_laptop",
             "CPUオンリー・ノートPC快適セット",
             "GPU非搭載 / iGPU / バッテリー駆動",
-            &["qwen3-asr-0.6b-int8", "gtcrn-16k"],
+            &["haas-ja-v1.5-q4k", "gtcrn-16k"],
             &[
-                "GPU無し・CUDA無しの環境でも実用速度で日本語認識",
-                "メモリ・ディスク消費が小さくノートPCに優しい",
-                "CPUスレッド自動制限（75%上限）でファン騒音と消費電力を抑制",
+                "GPU無し・CUDA無しの環境でも実用速度で高精度日本語認識",
+                "メモリ・ディスク消費が小さくノートPCや省電力動作に最適",
+                "CPUスレッド自動制御と GTCRN 軽量ノイズ抑制で発熱・消費電力を抑制",
             ],
-            "DirectML/CPU最適化・軽量VAD・低消費電力スレッド設定",
+            "Haas-ja-v1.5 (Q4_K)・GTCRN 16kHz・省電力CPU動作",
         ),
     ];
 
@@ -1497,6 +1497,12 @@ pub fn find_matched_path(models_dir: &Path, entry: &CatalogManifestEntry) -> Opt
 }
 
 pub fn compute_pc_fit(entry: &CatalogManifestEntry, hw: &HardwareProfile) -> String {
+    if entry.id == "haas-ja-v1.5-q8" {
+        return "★ 最高精度推奨 (VRAM不要)".into();
+    }
+    if entry.id == "haas-ja-v1.5-q4k" {
+        return "全PC快適 (VRAM不要)".into();
+    }
     if entry.min_vram_gb <= 0.0 {
         return "全PC快適".into();
     }
