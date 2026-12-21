@@ -453,6 +453,7 @@ impl ClientCommand {
 }
 
 impl BackendEvent {
+    #[cfg_attr(feature = "ui-gpui", allow(dead_code))]
     pub fn to_eval_script(&self) -> String {
         let json = serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string());
         format!(

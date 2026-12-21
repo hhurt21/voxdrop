@@ -17,7 +17,12 @@ mod gpu_diag;
 mod hotkey;
 mod ipc;
 mod app_core;
+#[cfg(not(feature = "ui-gpui"))]
+mod shell_wry;
+#[cfg(not(feature = "ui-gpui"))]
 mod ui_wry;
+#[cfg(feature = "ui-gpui")]
+mod ui_gpui;
 mod notification;
 mod processor;
 mod read_schedule;
@@ -54,17 +59,19 @@ use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use stt::{SttEngine, TranscribeContext};
-use tao::{
-    dpi::{LogicalPosition, LogicalSize},
-    event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    platform::windows::WindowBuilderExtWindows,
-    window::WindowBuilder,
-};
 use tray::{TrayAction, TrayManager, TrayState};
 use tts::queue::{TtsQueueController, TtsStatusUpdate};
 use tts::voicevox::{VoicevoxClient, VoicevoxSpeaker};
-use app_core::{UiSink, UiTargets};
+use app_core::{UiSink, UiTargets, WindowHost};
+
+/// ワーカー・トレイ・ホットキーからイベントループへ UserEvent を送る口（tao 版 / GPUI 版で中身が違う）
+type Proxy = app_core::EventProxy<UserEvent>;
+
+// 画面の土台（窓・イベントループ）。既定は tao + wry、`ui-gpui` feature で GPUI 版。
+#[cfg(not(feature = "ui-gpui"))]
+use shell_wry as shell;
+#[cfg(feature = "ui-gpui")]
+use ui_gpui as shell;
 
 struct BootLoadingEngine;
 impl SttEngine for BootLoadingEngine {
@@ -82,8 +89,20 @@ impl SttEngine for BootLoadingEngine {
     }
 }
 
-enum UserEvent {
+pub(crate) enum UserEvent {
+    /// WebView の JS から届く操作（JSON）
+    #[cfg_attr(feature = "ui-gpui", allow(dead_code))]
     Ipc(String),
+    /// 画面から型のまま届く操作（GPUI 版。wry 版は JSON の Ipc を使う）
+    #[allow(dead_code)]
+    Command(ClientCommand),
+    /// メイン画面の×（閉じる）
+    MainCloseRequested,
+    /// ミニ HUD が閉じられた（GPUI 版の HUD には閉じるボタンが無い）
+    #[cfg_attr(feature = "ui-gpui", allow(dead_code))]
+    OverlayCloseRequested,
+    /// ミニ HUD が動かされた（物理座標）
+    OverlayMoved { x: i32, y: i32 },
     Tray(TrayAction),
     Hotkey(HotkeyAction),
     Audio(AudioEvent),
@@ -855,7 +874,7 @@ fn clear_confirmation_ui(ui: &UiSink) {
 fn spawn_voicevox_autostart(
     base_url: String,
     exe_path: String,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     thread::spawn(move || {
         match tts::launcher::ensure_running(&base_url, &exe_path) {
@@ -877,7 +896,7 @@ fn spawn_voicevox_autostart(
 
 fn spawn_http_asr_autostart(
     http_cfg: config::HttpAsrConfig,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     thread::spawn(move || {
         let res = stt::http_asr::ensure_http_asr_running(&http_cfg);
@@ -887,7 +906,7 @@ fn spawn_http_asr_autostart(
 
 fn spawn_stt_worker(
     initial_engine: Arc<dyn SttEngine>,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) -> mpsc::Sender<SttWorkerMsg> {
     let (tx, rx) = mpsc::channel::<SttWorkerMsg>();
     thread::spawn(move || {
@@ -1216,7 +1235,7 @@ fn spawn_model_download(
     custom_url: Option<String>,
     custom_filename: Option<String>,
     state: &AppState,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     let target_dir = stt::local::resolve_download_model_dir(
         &state.config.stt.model_dir,
@@ -1263,7 +1282,7 @@ fn spawn_model_download(
 fn spawn_stt_loader(
     stt_cfg: config::SttConfig,
     existing_runtime: Option<PathBuf>,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     thread::spawn(move || {
         let (runtime_dir, extract_err) = match existing_runtime {
@@ -1284,7 +1303,7 @@ fn spawn_stt_loader(
 
 fn spawn_active_window_monitor(
     shared_guard: Arc<RwLock<GuardConfig>>,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     thread::spawn(move || {
         let mut last_proc = String::new();
@@ -1317,7 +1336,7 @@ fn spawn_active_window_monitor(
 
 fn spawn_clipboard_url_watcher(
     enabled: Arc<AtomicBool>,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     thread::spawn(move || {
         let mut last_seen = String::new();
@@ -1363,7 +1382,7 @@ fn spawn_send_for_state(
     press_enter: bool,
     action: &'static str,
     state: &AppState,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     let target = state.active_discord_target();
     let auto_nav = state.config.discord_targets.auto_navigate_on_send;
@@ -1401,7 +1420,7 @@ fn start_send_countdown(
     action: &'static str,
     state: &mut AppState,
     ui: &UiSink,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     if let Some(prev) = state.pending_countdown.take() {
         prev.cancel_flag.store(true, Ordering::SeqCst);
@@ -1505,7 +1524,7 @@ fn spawn_navigate_target(
     target: DiscordTarget,
     guard: GuardConfig,
     navigate_delay_ms: u64,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     thread::spawn(move || {
         match automation::navigate_and_focus_discord_target(
@@ -1536,7 +1555,7 @@ fn spawn_quick_switcher_open(
     query: String,
     guard: GuardConfig,
     nav_delay: u64,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     thread::spawn(move || {
         if let Err(err) = discord::open_quick_switcher_search(&query, &guard, nav_delay) {
@@ -1553,7 +1572,7 @@ fn spawn_key_async(
     key_action: KeyAction,
     action: &'static str,
     guard: GuardConfig,
-    proxy: EventLoopProxy<UserEvent>,
+    proxy: Proxy,
 ) {
     thread::spawn(move || {
         let res = automation::send_action_guarded(key_action, &guard);
@@ -1610,7 +1629,7 @@ fn toggle_panic_safe_mode(
     tts_ctrl: &TtsQueueController,
     sound_player: &SoundPlayer,
     ui: &UiSink,
-    overlay_window: &tao::window::Window,
+    host: &dyn WindowHost,
     tray: &Option<TrayManager>,
 ) {
     state.panic_mode = !state.panic_mode;
@@ -1633,10 +1652,10 @@ fn toggle_panic_safe_mode(
         state.draft_segments.clear();
         tts_ctrl.stop_and_clear();
         state.overlay_visible = false;
-        overlay_window.set_visible(false);
+        host.set_overlay_visible(false);
     } else {
         state.overlay_visible = state.config.overlay.enabled;
-        overlay_window.set_visible(state.overlay_visible);
+        host.set_overlay_visible(state.overlay_visible);
     }
     if let Some(ref t) = tray {
         t.set_panic_mode(state.panic_mode);
@@ -1726,7 +1745,7 @@ fn apply_model_auto_preset_for_state(
     model_id: &str,
     audio_ctrl: &AudioController,
     ui: &UiSink,
-    proxy: &EventLoopProxy<UserEvent>,
+    proxy: &Proxy,
 ) -> bool {
     let data_dir = state.data_dir();
     let mut m_dirs = stt::local::resolve_model_search_dirs(
@@ -1784,7 +1803,7 @@ fn apply_model_auto_preset_for_state(
 fn reload_stt_for_power_or_vram(
     state: &AppState,
     stt_tx: &mpsc::Sender<SttWorkerMsg>,
-    proxy: &EventLoopProxy<UserEvent>,
+    proxy: &Proxy,
 ) {
     let mut cfg = state.config.stt.clone();
     if state.vram_eco_offloaded {
@@ -1810,7 +1829,7 @@ fn activate_registered_target(
     state: &mut AppState,
     ui: &UiSink,
     sound: &SoundPlayer,
-    proxy: &EventLoopProxy<UserEvent>,
+    proxy: &Proxy,
 ) {
     if state.config.discord_targets.active_target_id.as_deref() != Some(target.id.as_str()) {
         state.recent_sent_texts.clear();
@@ -1845,7 +1864,7 @@ fn handle_confirmation_reply(
     ui: &UiSink,
     tray: &Option<TrayManager>,
     sound: &SoundPlayer,
-    proxy: &EventLoopProxy<UserEvent>,
+    proxy: &Proxy,
 ) {
     let Some(pending) = state.pending_confirm.take() else {
         return;
@@ -2107,7 +2126,7 @@ fn execute_text_and_command(
     ui: &UiSink,
     tray: &Option<TrayManager>,
     sound: &SoundPlayer,
-    proxy: &EventLoopProxy<UserEvent>,
+    proxy: &Proxy,
 ) {
     match command {
         Some(VoiceCommand::Mute) => {
@@ -2630,7 +2649,7 @@ fn handle_transcript(
     ui: &UiSink,
     tray: &Option<TrayManager>,
     sound: &SoundPlayer,
-    proxy: &EventLoopProxy<UserEvent>,
+    proxy: &Proxy,
 ) -> String {
     // 0. If a pre-send countdown is active, allow spoken "待って" / "取り消し" / "キャンセル" to abort send!
     if state.pending_countdown.is_some() && parse_countdown_cancel(raw) {
@@ -3024,8 +3043,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Some(_instance_guard) = acquire_single_instance() else {
         return Ok(());
     };
-    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
-    let proxy = event_loop.create_proxy();
+    let mut shell = shell::Shell::new();
+    let proxy = shell.proxy();
 
     let (boot_cfg, boot_cfg_path) = AppConfig::load_or_default();
     let mut state = AppState::new(boot_cfg, boot_cfg_path);
@@ -3114,45 +3133,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
 
-    // Main Settings Window
-    let window = WindowBuilder::new()
-        .with_title("VoxDrop — ハンズフリー音声チャット支援")
-        .with_inner_size(LogicalSize::new(980.0, 740.0))
-        .with_min_inner_size(LogicalSize::new(680.0, 500.0))
-        .with_visible(!state.config.start_minimized)
-        .build(&event_loop)
-        .expect("メインウィンドウの作成に失敗しました");
-
-    let ipc_proxy = proxy.clone();
-    let main_view = ui_wry::build_main(&window, move |body| {
-        let _ = ipc_proxy.send_event(UserEvent::Ipc(body));
+    // メイン画面とミニ HUD を作り、業務ロジック用の送信口を受け取る（GPUI 移行 Phase 0/1）
+    let ui = shell.build_ui(&app_core::ShellConfig {
+        start_minimized: state.config.start_minimized,
+        overlay_visible: state.overlay_visible,
+        overlay_x: state.config.overlay.x,
+        overlay_y: state.config.overlay.y,
+        overlay_click_through: state.config.overlay.click_through,
     })?;
-
-    // Mini HUD Overlay Window (Frameless, Transparent, Always-on-Top, Click-through toggle)
-    let overlay_window = WindowBuilder::new()
-        .with_title("VoxDrop HUD")
-        .with_decorations(false)
-        .with_transparent(true)
-        .with_always_on_top(true)
-        .with_resizable(false)
-        .with_skip_taskbar(true)
-        .with_undecorated_shadow(false)
-        .with_inner_size(LogicalSize::new(400.0, 168.0))
-        .with_position(tao::dpi::PhysicalPosition::new(
-            state.config.overlay.x,
-            state.config.overlay.y,
-        ))
-        .with_visible(state.overlay_visible)
-        .build(&event_loop)
-        .expect("ミニHUDウィンドウの作成に失敗しました");
-    let _ = overlay_window.set_ignore_cursor_events(state.config.overlay.click_through);
-
-    let overlay_ipc_proxy = proxy.clone();
-    let overlay_view = ui_wry::build_overlay(&overlay_window, move |body| {
-        let _ = overlay_ipc_proxy.send_event(UserEvent::Ipc(body));
-    })?;
-    // 業務ロジックは画面の作り方を知らずに、この送信口へ BackendEvent を渡す（GPUI 移行 Phase 0）
-    let ui = ui_wry::into_sink(main_view, overlay_view);
 
     let tray_proxy = proxy.clone();
     let mut tray = match TrayManager::new(move |action| {
@@ -3169,20 +3157,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         t.update_state(state.tray_state(), state.overlay_visible);
     }
 
-    let main_window_id = window.id();
-    let overlay_window_id = overlay_window.id();
     let mut pending_boot_warnings = initial_hk_warnings;
 
     let mut shutting_down = false;
-    event_loop.run(move |event, _target, control_flow| {
-        *control_flow = ControlFlow::Wait;
+    shell.run(Box::new(move |event: UserEvent, host: &dyn WindowHost| {
 
         macro_rules! perform_clean_exit {
             () => {{
                 if !shutting_down {
                     shutting_down = true;
-                    window.set_visible(false);
-                    overlay_window.set_visible(false);
+                    host.set_main_visible(false);
+                    host.set_overlay_visible(false);
                     let _ = tray.take();
                     let _ = hotkey_mgr.take();
                     let _ = state.config.save_to(&state.config_path);
@@ -3221,47 +3206,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let _ = done_rx.recv_timeout(Duration::from_millis(1200));
                     }
                 }
-                *control_flow = ControlFlow::Exit;
                 // Bypass blocking WebView2/COM/CPAL drop deadlocks on Windows exit
                 std::process::exit(0);
             }};
         }
 
         match event {
-            Event::WindowEvent {
-                window_id,
-                event: WindowEvent::CloseRequested,
-                ..
-            } if window_id == main_window_id => {
+            UserEvent::MainCloseRequested => {
                 // If the tray icon is unavailable or the window is already hidden
                 // (e.g. Task Manager "End task" sending WM_CLOSE), exit cleanly instead of trapping the process.
-                if tray.is_none() || !window.is_visible() {
+                if tray.is_none() || !host.main_visible() {
                     perform_clean_exit!();
                 } else {
-                    window.set_visible(false);
+                    host.set_main_visible(false);
                 }
             }
-            Event::WindowEvent {
-                window_id,
-                event: WindowEvent::CloseRequested,
-                ..
-            } if window_id == overlay_window_id => {
-                overlay_window.set_visible(false);
+            UserEvent::OverlayCloseRequested => {
+                host.set_overlay_visible(false);
                 state.overlay_visible = false;
             }
-            Event::WindowEvent {
-                window_id,
-                event: WindowEvent::Moved(pos),
-                ..
-            } if window_id == overlay_window_id => {
-                state.config.overlay.x = pos.x;
-                state.config.overlay.y = pos.y;
+            UserEvent::OverlayMoved { x, y } => {
+                state.config.overlay.x = x;
+                state.config.overlay.y = y;
             }
-            Event::UserEvent(UserEvent::SttEngineLoaded {
+            UserEvent::SttEngineLoaded {
                 engine,
                 runtime_dir,
                 error,
-            }) => {
+            } => {
                 if runtime_dir.is_some() {
                     state.runtime_dir = runtime_dir;
                     audio_ctrl.set_runtime_dir(state.runtime_dir.clone());
@@ -3311,7 +3283,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             }
-            Event::UserEvent(UserEvent::Audio(audio_ev)) => match audio_ev {
+            UserEvent::Audio(audio_ev) => match audio_ev {
                 AudioEvent::Level {
                     rms,
                     is_speaking,
@@ -3320,7 +3292,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     noise_floor,
                     effective_threshold,
                 } => {
-                    let main_vis = window.is_visible();
+                    let main_vis = host.main_visible();
                     let ov_vis = state.overlay_visible;
                     if main_vis || ov_vis {
                         let ev = BackendEvent::AudioLevel {
@@ -3567,18 +3539,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             },
-            Event::UserEvent(UserEvent::PhaseUpdate(ph)) => {
+            UserEvent::PhaseUpdate(ph) => {
                 state.phase = ph;
                 ui.emit_all(&state.status_event());
             }
-            Event::UserEvent(UserEvent::StreamingPreviewReady(pv_text)) => {
+            UserEvent::StreamingPreviewReady(pv_text) => {
                 if !state.panic_mode {
                     ui.emit_all(
                         &BackendEvent::StreamingPreview { draft: pv_text },
                     );
                 }
             }
-            Event::UserEvent(UserEvent::LlmHealthDone(res)) => match res {
+            UserEvent::LlmHealthDone(res) => match res {
                 Ok(msg) => {
                     ui.emit(&BackendEvent::LlmHealthResult { ok: true, message: msg.clone() });
                     ui.emit(&BackendEvent::Toast { level: "ok".into(), message: msg });
@@ -3588,13 +3560,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.emit(&BackendEvent::Toast { level: "error".into(), message: err });
                 }
             },
-            Event::UserEvent(UserEvent::LlmSampleDone {
+            UserEvent::LlmSampleDone {
                 ok,
                 input,
                 output,
                 elapsed_ms,
                 error,
-            }) => {
+            } => {
                 ui.emit(
                     &BackendEvent::LlmSampleResult {
                         ok,
@@ -3605,7 +3577,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
             }
-            Event::UserEvent(UserEvent::AppUpdateFound { latest_tag, url }) => {
+            UserEvent::AppUpdateFound { latest_tag, url } => {
                 ui.emit(
                     &BackendEvent::AppUpdateAvailable {
                         current_tag: stats::CURRENT_APP_TAG.into(),
@@ -3620,7 +3592,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
             }
-            Event::UserEvent(UserEvent::TranscriptReady {
+            UserEvent::TranscriptReady {
                 samples_16k,
                 duration_sec,
                 peak_dbfs,
@@ -3632,7 +3604,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 speaker_similarity,
                 speaker_rejected,
                 result,
-            }) => {
+            } => {
                 state.recognizing = false;
                 state.phase = "idle".into();
                 if speaker_rejected {
@@ -3783,10 +3755,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            Event::UserEvent(UserEvent::ThreeStageBenchDone(report)) => {
+            UserEvent::ThreeStageBenchDone(report) => {
                 ui.emit(&BackendEvent::ThreeStageBenchmarkResult { report });
             }
-            Event::UserEvent(UserEvent::SpeakerEnrollDone(res)) => match res {
+            UserEvent::SpeakerEnrollDone(res) => match res {
                 Ok(prof) => {
                     let _ = prof.save_to(&state.speaker_profile_path);
                     let msg = format!(
@@ -3822,14 +3794,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             }
-            Event::UserEvent(UserEvent::AbCompareDone {
+            UserEvent::AbCompareDone {
                 id,
                 engine_label,
                 device_name,
                 infer_ms,
                 rtf,
                 result,
-            }) => match result {
+            } => match result {
                 Ok(text) => {
                     ui.emit(
                         &BackendEvent::AbCompareResult {
@@ -3859,11 +3831,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             },
-            Event::UserEvent(UserEvent::SendCountdownTick {
+            UserEvent::SendCountdownTick {
                 id,
                 remaining_ms,
                 total_ms,
-            }) => {
+            } => {
                 if let Some(ref pending) = state.pending_countdown {
                     if pending.id == id {
                         let preview: String = pending.text.chars().take(60).collect();
@@ -3878,7 +3850,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            Event::UserEvent(UserEvent::SendCountdownFire { id }) => {
+            UserEvent::SendCountdownFire { id } => {
                 let matches_id = state
                     .pending_countdown
                     .as_ref()
@@ -3904,7 +3876,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            Event::UserEvent(UserEvent::SendCountdownCancelEsc { id }) => {
+            UserEvent::SendCountdownCancelEsc { id } => {
                 let matches_id = state
                     .pending_countdown
                     .as_ref()
@@ -3919,13 +3891,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             }
-            Event::UserEvent(UserEvent::ModelDownloadProgress {
+            UserEvent::ModelDownloadProgress {
                 model_id,
                 progress,
                 message,
                 done,
                 ok,
-            }) => {
+            } => {
                 ui.emit(
                     &BackendEvent::ModelDownloadProgress {
                         model_id: model_id.clone(),
@@ -4002,7 +3974,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            Event::UserEvent(UserEvent::UrlHealthCheckDone(results)) => {
+            UserEvent::UrlHealthCheckDone(results) => {
                 let mut ok_cnt = 0usize;
                 let mut mir_cnt = 0usize;
                 let mut ng_cnt = 0usize;
@@ -4027,7 +3999,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
             }
-            Event::UserEvent(UserEvent::OnlineCatalogSyncDone(res)) => match res {
+            UserEvent::OnlineCatalogSyncDone(res) => match res {
                 Ok((updated_urls, added_models, summary)) => {
                     ui.emit(
                         &BackendEvent::OnlineCatalogSynced {
@@ -4053,7 +4025,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             },
-            Event::UserEvent(UserEvent::ModelsDiscoveredDone(res)) => match res {
+            UserEvent::ModelsDiscoveredDone(res) => match res {
                 Ok(report) => {
                     ui.emit(
                         &BackendEvent::ModelsDiscovered {
@@ -4089,7 +4061,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             },
-            Event::UserEvent(UserEvent::HttpAsrHealthDone(res)) => match res {
+            UserEvent::HttpAsrHealthDone(res) => match res {
                 Ok(msg) => {
                     ui.emit(
                         &BackendEvent::HttpAsrHealthResult {
@@ -4119,10 +4091,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             },
-            Event::UserEvent(UserEvent::ActiveWindowChanged {
+            UserEvent::ActiveWindowChanged {
                 process,
                 target_active,
-            }) => {
+            } => {
                 state.active_process = process.clone();
                 state.target_active = target_active;
                 let prev_profile = state.active_game_profile_id.clone();
@@ -4144,7 +4116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = stt_tx.send(SttWorkerMsg::UpdatePromptHints(hints));
                     if let Some(p) = state.active_profile().cloned() {
                         if let (Some(x), Some(y)) = (p.overlay_x, p.overlay_y) {
-                            overlay_window.set_outer_position(LogicalPosition::new(x as f64, y as f64));
+                            host.set_overlay_position(x as f64, y as f64);
                         }
                         if let Some(op) = p.overlay_opacity {
                             ui.emit_overlay(
@@ -4154,10 +4126,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             );
                         }
                     } else {
-                        overlay_window.set_outer_position(LogicalPosition::new(
+                        host.set_overlay_position(
                             state.config.overlay.x as f64,
                             state.config.overlay.y as f64,
-                        ));
+                        );
                         ui.emit_overlay(
                             &BackendEvent::OverlayStyle {
                                 opacity: state.config.overlay.opacity.clamp(0.2, 1.0),
@@ -4247,12 +4219,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 ui.emit_all(&state.status_event());
             }
-            Event::UserEvent(UserEvent::DiscordUrlCopied {
+            UserEvent::DiscordUrlCopied {
                 url,
                 is_dm,
                 guild_id,
                 channel_id,
-            }) => {
+            } => {
                 ui.emit(
                     &BackendEvent::DiscordUrlDetected {
                         url,
@@ -4262,7 +4234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
             }
-            Event::UserEvent(UserEvent::DiscordUiScanDone(res)) => match res {
+            UserEvent::DiscordUiScanDone(res) => match res {
                 Ok(scan) => {
                     let channels_dto: Vec<ScannedChannelDto> = scan
                         .channels
@@ -4302,7 +4274,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             },
-            Event::UserEvent(UserEvent::DiscordBotSyncDone(res)) => match res {
+            UserEvent::DiscordBotSyncDone(res) => match res {
                 Ok(data) => {
                     let mut added_ch = 0usize;
                     let mut added_mem = 0usize;
@@ -4383,11 +4355,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             },
-            Event::UserEvent(UserEvent::AutomationResult {
+            UserEvent::AutomationResult {
                 ok,
                 action,
                 message,
-            }) => {
+            } => {
                 if ok {
                     if action == "send" || action == "send_draft" {
                         sound_player.play(SoundKind::Send, &state.config.sound);
@@ -4425,7 +4397,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             }
-            Event::UserEvent(UserEvent::TtsStatus(status)) => {
+            UserEvent::TtsStatus(status) => {
                 if status.is_manual_test {
                     if let Some(ref err) = status.last_error {
                         ui.emit(
@@ -4445,7 +4417,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
             }
-            Event::UserEvent(UserEvent::Notification(ev)) => match ev {
+            UserEvent::Notification(ev) => match ev {
                 NotificationEvent::SpeakText {
                     sender,
                     body,
@@ -4481,12 +4453,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.emit(&BackendEvent::ToastDebugLog { text: line });
                 }
             },
-            Event::UserEvent(UserEvent::MecariInstallProgress {
+            UserEvent::MecariInstallProgress {
                 progress,
                 message,
                 done,
                 ok,
-            }) => {
+            } => {
                 ui.emit(
                     &BackendEvent::MecariInstallProgress {
                         progress,
@@ -4509,12 +4481,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     emit_mecari_status(&state, &tts_ctrl, &ui);
                 }
             }
-            Event::UserEvent(UserEvent::MecariPreviewDone {
+            UserEvent::MecariPreviewDone {
                 ok,
                 text,
                 kana,
                 message,
-            }) => {
+            } => {
                 ui.emit(
                     &BackendEvent::MecariPreview {
                         ok,
@@ -4525,7 +4497,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 emit_mecari_status(&state, &tts_ctrl, &ui);
             }
-            Event::UserEvent(UserEvent::VoicevoxHealthDone(res)) => match res {
+            UserEvent::VoicevoxHealthDone(res) => match res {
                 Ok(ver) => {
                     ui.emit(
                         &BackendEvent::VoicevoxHealthResult {
@@ -4545,7 +4517,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             },
-            Event::UserEvent(UserEvent::VoicevoxSpeakersDone(res)) => match res {
+            UserEvent::VoicevoxSpeakersDone(res) => match res {
                 Ok(speakers) => {
                     let count = speakers.len();
                     let dto: Vec<VoicevoxSpeakerDto> = speakers
@@ -4574,7 +4546,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             },
-            Event::UserEvent(UserEvent::Hotkey(hk_action)) => match hk_action {
+            UserEvent::Hotkey(hk_action) => match hk_action {
                 HotkeyAction::ToggleListening => {
                     let next = !state.listening;
                     state.ptt_active = false;
@@ -4642,7 +4614,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 HotkeyAction::ToggleOverlay => {
                     state.overlay_visible = !state.overlay_visible;
                     state.config.overlay.enabled = state.overlay_visible;
-                    overlay_window.set_visible(state.overlay_visible);
+                    host.set_overlay_visible(state.overlay_visible);
                     if let Some(ref t) = tray {
                         t.update_state(state.tray_state(), state.overlay_visible);
                     }
@@ -4655,12 +4627,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &tts_ctrl,
                         &sound_player,
                         &ui,
-                        &overlay_window,
+                        host,
                         &tray,
                     );
                 }
             },
-            Event::UserEvent(UserEvent::Tray(action)) => match action {
+            UserEvent::Tray(action) => match action {
                 TrayAction::ToggleListening => {
                     let next = !state.listening;
                     state.ptt_active = false;
@@ -4677,7 +4649,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 TrayAction::ToggleOverlay => {
                     state.overlay_visible = !state.overlay_visible;
                     state.config.overlay.enabled = state.overlay_visible;
-                    overlay_window.set_visible(state.overlay_visible);
+                    host.set_overlay_visible(state.overlay_visible);
                     if let Some(ref t) = tray {
                         t.update_state(state.tray_state(), state.overlay_visible);
                     }
@@ -4690,19 +4662,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &tts_ctrl,
                         &sound_player,
                         &ui,
-                        &overlay_window,
+                        host,
                         &tray,
                     );
                 }
                 TrayAction::ShowMainWindow => {
-                    window.set_visible(true);
-                    window.set_focus();
+                    host.set_main_visible(true);
+                    host.focus_main();
                 }
                 TrayAction::Quit => {
                     perform_clean_exit!();
                 }
             },
-            Event::UserEvent(UserEvent::Ipc(raw)) => match ClientCommand::parse(&raw) {
+            ipc_event @ (UserEvent::Ipc(_) | UserEvent::Command(_)) => match match ipc_event {
+                UserEvent::Ipc(raw) => ClientCommand::parse(&raw),
+                UserEvent::Command(cmd) => Ok(cmd),
+                _ => unreachable!(),
+            } {
                 Ok(cmd) => match cmd {
                     ClientCommand::GetConfig => {
                         state.config.auto_start = autostart::is_auto_start_enabled();
@@ -4775,9 +4751,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     != config.discord_tts.voicevox.base_url);
                         state.config = config;
                         state.overlay_visible = state.config.overlay.enabled;
-                        overlay_window.set_visible(state.overlay_visible);
-                        let _ = overlay_window
-                            .set_ignore_cursor_events(state.config.overlay.click_through);
+                        host.set_overlay_visible(state.overlay_visible);
+                        host.set_overlay_click_through(state.config.overlay.click_through);
                         ui.emit_overlay(
                             &BackendEvent::OverlayStyle {
                                 opacity: state.config.overlay.opacity.clamp(0.2, 1.0),
@@ -6535,7 +6510,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             &tts_ctrl,
                             &sound_player,
                             &ui,
-                            &overlay_window,
+                            host,
                             &tray,
                         );
                     }
@@ -6632,7 +6607,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ClientCommand::ToggleOverlay => {
                         state.overlay_visible = !state.overlay_visible;
                         state.config.overlay.enabled = state.overlay_visible;
-                        overlay_window.set_visible(state.overlay_visible);
+                        host.set_overlay_visible(state.overlay_visible);
                         let _ = state.config.save_to(&state.config_path);
                         if let Some(ref t) = tray {
                             t.update_state(state.tray_state(), state.overlay_visible);
@@ -6641,12 +6616,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     ClientCommand::SetOverlayClickThrough { click_through } => {
                         state.config.overlay.click_through = click_through;
-                        let _ = overlay_window.set_ignore_cursor_events(click_through);
+                        host.set_overlay_click_through(click_through);
                         let _ = state.config.save_to(&state.config_path);
                     }
                     ClientCommand::DragOverlay => {
                         if !state.config.overlay.click_through {
-                            let _ = overlay_window.drag_window();
+                            host.drag_overlay();
                         }
                     }
                     ClientCommand::PlayTestSound { kind } => {
@@ -6836,9 +6811,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             },
-            _ => {}
         }
-    });
+    }))
 }
 
 #[cfg(test)]

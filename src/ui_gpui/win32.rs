@@ -1,0 +1,152 @@
+//! GPUI の窓に対する Win32 操作（設計書 5.1 / 5.2）。
+//! 表示・非表示・最前面・クリックスルー・ドラッグ移動は HWND に直接かける。
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, PostMessageW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GWL_EXSTYLE, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_HIDE, SW_RESTORE, SW_SHOW, WM_SYSCOMMAND, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+};
+
+/// HWND は isize で持つ（0 = まだ無い）
+pub fn hwnd_of(window: &gpui_kit::Window) -> isize {
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
+}
+
+fn h(hwnd: isize) -> HWND {
+    HWND(hwnd as *mut core::ffi::c_void)
+}
+
+pub fn is_visible(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { IsWindowVisible(h(hwnd)).as_bool() }
+}
+
+pub fn hide(hwnd: isize) {
+    if hwnd != 0 {
+        unsafe {
+            let _ = ShowWindow(h(hwnd), SW_HIDE);
+        }
+    }
+}
+
+/// 隠していたメイン画面を出して前面へ（一度表示済みの窓用）
+pub fn show_and_focus(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = ShowWindow(h(hwnd), SW_SHOW);
+        if IsIconic(h(hwnd)).as_bool() {
+            let _ = ShowWindow(h(hwnd), SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h(hwnd));
+    }
+}
+
+pub fn scale(hwnd: isize) -> f64 {
+    if hwnd == 0 {
+        return 1.0;
+    }
+    let dpi = unsafe { GetDpiForWindow(h(hwnd)) };
+    if dpi == 0 {
+        1.0
+    } else {
+        dpi as f64 / 96.0
+    }
+}
+
+/// ミニ HUD を物理座標 (x, y) に、論理サイズ (w, h) で、前面・非アクティブのまま出す
+pub fn show_overlay_at(hwnd: isize, x: i32, y: i32, w: f64, hgt: f64) {
+    if hwnd == 0 {
+        return;
+    }
+    let s = scale(hwnd);
+    unsafe {
+        let _ = SetWindowPos(
+            h(hwnd),
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            (w * s).round() as i32,
+            (hgt * s).round() as i32,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+/// ミニ HUD を物理座標へ動かす（大きさ・表示状態はそのまま）
+pub fn move_overlay(hwnd: isize, x: i32, y: i32) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowPos(
+            h(hwnd),
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOSIZE,
+        );
+    }
+}
+
+/// クリックスルーの切替（設計書 5.1: WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW）
+pub fn set_click_through(hwnd: isize, on: bool) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let ex = GetWindowLongPtrW(h(hwnd), GWL_EXSTYLE) as u32;
+        let next = if on {
+            ex | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_TOOLWINDOW.0
+        } else {
+            (ex & !WS_EX_TRANSPARENT.0) | WS_EX_TOOLWINDOW.0
+        };
+        if next != ex {
+            SetWindowLongPtrW(h(hwnd), GWL_EXSTYLE, next as isize);
+            if on {
+                // レイヤード窓は不透明度を指定しないと描かれないことがある
+                let _ = SetLayeredWindowAttributes(
+                    h(hwnd),
+                    windows::Win32::Foundation::COLORREF(0),
+                    255,
+                    LWA_ALPHA,
+                );
+            }
+        }
+    }
+}
+
+/// マウス押下中に呼ぶと、そのまま窓のドラッグ移動になる。
+/// WM_NCLBUTTONDOWN を送ると GPUI がそれをもう一度クリックとして画面へ流し、DragOverlay が
+/// 繰り返し送られてしまうので、システムメニューの「移動（マウス）」SC_MOVE | HTCAPTION を使う。
+pub fn begin_drag(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    const SC_DRAGMOVE: usize = 0xF012;
+    unsafe {
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(Some(h(hwnd)), WM_SYSCOMMAND, WPARAM(SC_DRAGMOVE), LPARAM(0));
+    }
+}
+
+/// 窓の左上（物理座標）
+pub fn outer_position(hwnd: isize) -> Option<(i32, i32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(h(hwnd), &mut r).ok()? };
+    Some((r.left, r.top))
+}

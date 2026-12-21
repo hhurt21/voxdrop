@@ -3,9 +3,64 @@
 //! 業務ロジック（main.rs の各処理）は画面の作り方を知らずに `UiSink` へ `BackendEvent` を渡すだけにする。
 //! いまは wry（WebView2）版の受け口 `ui_wry::WryUi` がつながっていて、GPUI 版ではここに
 //! GPUI 側の受け口（`BackendEvent` を型のまま AppStore へ渡すもの）を差し替える。
-//! このファイルは std と `ipc::BackendEvent` だけに依存し、wry / tao には依存しない。
+//! このファイルは std と `ipc::BackendEvent` だけに依存し、wry / tao / GPUI には依存しない。
+//!
+//! Phase 1 で窓まわりも分けた: 業務ロジックは `WindowHost` 越しにメイン画面・ミニ HUD を出し入れし、
+//! ワーカーは `EventProxy` でイベントループへ起床を送る。tao 版（`shell_wry`）と GPUI 版（`ui_gpui`）が
+//! それぞれを実装する。
 
 use crate::ipc::BackendEvent;
+use std::sync::Arc;
+
+/// ワーカー・トレイ・ホットキーのスレッドからイベントループへイベントを送る口。
+/// 中身は tao の `EventLoopProxy` か GPUI 側のチャネル。送れなかったら（終了中など）`Err(())`。
+pub struct EventProxy<E> {
+    send: Arc<dyn Fn(E) -> Result<(), ()> + Send + Sync>,
+}
+
+impl<E> Clone for EventProxy<E> {
+    fn clone(&self) -> Self {
+        Self {
+            send: self.send.clone(),
+        }
+    }
+}
+
+impl<E> EventProxy<E> {
+    pub fn new(send: impl Fn(E) -> Result<(), ()> + Send + Sync + 'static) -> Self {
+        Self {
+            send: Arc::new(send),
+        }
+    }
+
+    pub fn send_event(&self, event: E) -> Result<(), ()> {
+        (self.send)(event)
+    }
+}
+
+/// 起動時に窓を作るのに要る設定（AppState 全体は渡さない）。
+#[derive(Debug, Clone)]
+pub struct ShellConfig {
+    pub start_minimized: bool,
+    pub overlay_visible: bool,
+    /// ミニ HUD の位置（物理座標。config.overlay.x/y）
+    pub overlay_x: i32,
+    pub overlay_y: i32,
+    pub overlay_click_through: bool,
+}
+
+/// 業務ロジックから見た窓の操作。
+pub trait WindowHost {
+    fn main_visible(&self) -> bool;
+    fn set_main_visible(&self, visible: bool);
+    fn focus_main(&self);
+    fn set_overlay_visible(&self, visible: bool);
+    /// ミニ HUD の位置（論理座標。ゲーム別プロファイルの位置指定に使う。以前の tao 版と同じ扱い）
+    fn set_overlay_position(&self, x: f64, y: f64);
+    fn set_overlay_click_through(&self, click_through: bool);
+    /// ミニ HUD のドラッグ移動を始める（マウスボタン押下中に呼ばれる）
+    fn drag_overlay(&self);
+}
 
 /// どの窓に届けるか。メイン画面とミニ HUD の 2 つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -101,6 +156,19 @@ mod tests {
             level: "ok".into(),
             message: msg.into(),
         }
+    }
+
+    #[test]
+    fn event_proxy_forwards_and_reports_closed() {
+        let (tx, rx) = std::sync::mpsc::channel::<u32>();
+        let proxy = EventProxy::new(move |v| tx.send(v).map_err(|_| ()));
+        let p2 = proxy.clone();
+        assert!(proxy.send_event(1).is_ok());
+        assert!(p2.send_event(2).is_ok());
+        assert_eq!(rx.recv().unwrap(), 1);
+        assert_eq!(rx.recv().unwrap(), 2);
+        drop(rx);
+        assert!(proxy.send_event(3).is_err());
     }
 
     #[test]
