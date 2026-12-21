@@ -441,6 +441,7 @@ pub fn parse_special_voice_action(input: &str) -> Option<SpecialVoiceAction> {
 }
 
 /// Detects standalone or suffix voice commands and strips the command phrase from the text.
+#[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
 pub fn parse_voice_command(input: &str, cfg: &VoiceCommandsConfig) -> CommandParseResult {
     parse_voice_command_ex(input, cfg, true)
 }

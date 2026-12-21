@@ -860,6 +860,7 @@ pub struct ResidentSherpaDenoiser {
     denoiser: *const c_void,
     #[allow(dead_code)]
     label: String,
+    #[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
     device_label: String,
 }
 
@@ -951,6 +952,7 @@ impl ResidentSherpaDenoiser {
         &self.label
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
     pub fn device_name(&self) -> &str {
         &self.device_label
     }

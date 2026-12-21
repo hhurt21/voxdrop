@@ -45,6 +45,7 @@ pub struct ModelDownloadSpec {
     pub skip_sha256: bool,
 }
 
+#[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
 pub fn resolve_download_spec(
     model_id: &str,
     custom_url: Option<&str>,

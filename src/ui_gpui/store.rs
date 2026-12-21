@@ -5,7 +5,13 @@ use super::CommandSender;
 use crate::app_core::UiTargets;
 use crate::config::{ActivationMode, AppConfig, DiscordTarget, DiscordTargetKind, InputMode};
 use super::widgets::PillKind;
-use crate::ipc::{BackendEvent, ClientCommand, ScannedChannelDto, VoicevoxSpeakerDto};
+use crate::gpu_diag::HardwareProfile;
+use crate::ipc::{
+    BackendEvent, ClientCommand, ScannedChannelDto, UtteranceDiagnosticDto, VoicevoxSpeakerDto,
+};
+use crate::stats::{AutoTunerProposal, BenchmarkCase, StatsSummaryDto, ThreeStageBenchmarkReport};
+use crate::stt::catalog::{ModelCatalogItemDto, RecommendedBundleDto};
+use std::collections::HashMap;
 use crate::processor::phonetic::ImeParsedEntry;
 use gpui_kit::{Context, Task};
 use std::time::Duration;
@@ -27,7 +33,6 @@ pub enum Tab {
 }
 
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)] // overlay_visible などは Phase 4 の詳細設定タブで使う
 pub struct StatusView {
     pub listening: bool,
     pub sleeping: bool,
@@ -36,7 +41,6 @@ pub struct StatusView {
     pub active_process: String,
     pub input_mode: InputMode,
     pub activation_mode: ActivationMode,
-    pub overlay_visible: bool,
     pub stt_ready: bool,
     pub stt_engine: String,
     pub stt_device: String,
@@ -173,6 +177,83 @@ pub struct MecariView {
     pub memory_mb: f32,
 }
 
+/// `.ab-result` の箱（show のとき中身がある。err は赤）
+#[derive(Debug, Clone, Default)]
+pub struct ResultBox {
+    pub text: String,
+    pub err: bool,
+}
+
+impl ResultBox {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self { text: text.into(), err: false }
+    }
+}
+
+/// SttModels（Whisper モデルの一覧と、ローカル LLM の導入状況）
+#[derive(Debug, Clone, Default)]
+pub struct SttModelsView {
+    pub models: Vec<String>,
+    pub selected: Option<String>,
+    pub qwen3_installed: bool,
+    pub llm_models: Vec<String>,
+    pub selected_llm_model: Option<String>,
+    pub has_server: bool,
+}
+
+/// CatalogInventory（おまかせ推奨セットアップ & 統合モデル管理）
+#[derive(Debug, Clone)]
+pub struct CatalogView {
+    pub hardware: HardwareProfile,
+    pub items: Vec<ModelCatalogItemDto>,
+    pub bundles: Vec<RecommendedBundleDto>,
+}
+
+/// 3 段階 補正効果比較の箱（実行中の文言か、結果）
+#[derive(Debug, Clone)]
+pub enum Bench3View {
+    Running(String),
+    Report(ThreeStageBenchmarkReport),
+}
+
+/// 最適パラメータ探索の箱
+#[derive(Debug, Clone)]
+pub enum TunerView {
+    Running(String),
+    Proposal(AutoTunerProposal),
+}
+
+/// 15 秒滑舌診断の箱
+#[derive(Debug, Clone)]
+pub enum CalibrationView {
+    Running(String),
+    Result {
+        note: String,
+        vad: f32,
+        eq: f32,
+        wsola: bool,
+        noise_engine: String,
+    },
+}
+
+/// window.confirm / window.prompt の代わりに出す確認・入力の枠で、OK のときにすること
+#[derive(Debug, Clone)]
+pub enum DialogAction {
+    ClearSpeaker,
+    CleanupModels,
+    ResetStats,
+    DeleteModel(String),
+    SaveBench(u64),
+}
+
+#[derive(Debug, Clone)]
+pub struct DialogView {
+    pub message: String,
+    /// prompt のときの入力欄の初期値（confirm は None）
+    pub prompt: Option<String>,
+    pub action: DialogAction,
+}
+
 /// ミニ HUD のフッター文言（overlay.html の actionHint）
 pub const HUD_DEFAULT_HINT: &str = "「合言葉 〇〇」で宛先切替 / 「送信して」で送信";
 
@@ -223,6 +304,39 @@ pub struct AppStore {
     pub phrase_pending: Vec<(PhraseKey, String)>,
     pub ime_preview: Option<ImePreviewView>,
     pub ime_preview_rev: u64,
+    // --- Phase 4: 音声診断 / ローカルLLM / 詳細設定
+    pub config_path: String,
+    pub stt_models: SttModelsView,
+    pub stt_models_rev: u64,
+    pub diagnostics: Vec<UtteranceDiagnosticDto>,
+    pub diagnostics_rev: u64,
+    /// 発話診断カードごとの A/B 再推論の箱（診断一覧を描き直すと消える）
+    pub ab_results: HashMap<u64, ResultBox>,
+    /// モデル管理の取得の進み具合（`[model_id] 文言`, 0〜100）
+    pub dl_progress: Option<(String, u8)>,
+    /// ローカルLLM タブの取得の進み具合（llm / llama-server のときだけ）
+    pub llm_progress: Option<(String, u8)>,
+    pub http_asr_badge: (String, PillKind),
+    pub llm_badge: (String, PillKind),
+    pub catalog: Option<CatalogView>,
+    pub catalog_rev: u64,
+    pub can_undo_preset: bool,
+    /// URL 疎通の結果（モデル ID → 文言）。カタログを描き直すと health_message に戻る
+    pub url_health: HashMap<String, String>,
+    pub discovery: Option<ResultBox>,
+    pub preset_banner: Option<String>,
+    pub stats: Option<StatsSummaryDto>,
+    pub bench_cases: Option<Vec<BenchmarkCase>>,
+    pub bench_result: Option<ResultBox>,
+    pub bench3: Option<Bench3View>,
+    pub tuner: Option<TunerView>,
+    pub calibration: Option<CalibrationView>,
+    pub llm_sample: Option<ResultBox>,
+    pub ngram_label: String,
+    pub speaker_badge: (String, PillKind),
+    pub hotkey_warning: String,
+    pub dialog: Option<DialogView>,
+    pub dialog_rev: u64,
     next_id: u64,
     hint_task: Option<Task<()>>,
     mecari_hide_task: Option<Task<()>>,
@@ -269,6 +383,34 @@ impl AppStore {
             phrase_pending: Vec::new(),
             ime_preview: None,
             ime_preview_rev: 0,
+            config_path: String::new(),
+            stt_models: SttModelsView::default(),
+            stt_models_rev: 0,
+            diagnostics: Vec::new(),
+            diagnostics_rev: 0,
+            ab_results: HashMap::new(),
+            dl_progress: None,
+            llm_progress: None,
+            http_asr_badge: ("未接続確認".into(), PillKind::Plain),
+            llm_badge: ("LLM: 未確認".into(), PillKind::Plain),
+            catalog: None,
+            catalog_rev: 0,
+            can_undo_preset: false,
+            url_health: HashMap::new(),
+            discovery: None,
+            preset_banner: None,
+            stats: None,
+            bench_cases: None,
+            bench_result: None,
+            bench3: None,
+            tuner: None,
+            calibration: None,
+            llm_sample: None,
+            ngram_label: "N-gram: 0件".into(),
+            speaker_badge: ("声紋: 未確認".into(), PillKind::Plain),
+            hotkey_warning: String::new(),
+            dialog: None,
+            dialog_rev: 0,
             next_id: 1,
             hint_task: None,
             mecari_hide_task: None,
@@ -449,7 +591,13 @@ impl AppStore {
     pub fn apply(&mut self, targets: UiTargets, ev: BackendEvent, cx: &mut Context<Self>) {
         self.last_targets = targets;
         match ev {
-            BackendEvent::ConfigLoaded { config, .. } => {
+            BackendEvent::ConfigLoaded {
+                config,
+                config_path,
+            } => {
+                if !config_path.is_empty() {
+                    self.config_path = config_path;
+                }
                 self.config = Some(config);
                 self.config_rev += 1;
             }
@@ -694,8 +842,7 @@ impl AppStore {
                     format!("Mecari では読めませんでした（通常の読み上げになります）: {message}")
                 };
             }
-            BackendEvent::DiscordBotSyncResult { ok, message, .. }
-            | BackendEvent::LlmHealthResult { ok, message } => {
+            BackendEvent::DiscordBotSyncResult { ok, message, .. } => {
                 self.show_toast(message, if ok { ToastLevel::Ok } else { ToastLevel::Error }, cx);
             }
             BackendEvent::StatusChanged {
@@ -734,7 +881,6 @@ impl AppStore {
                     active_process,
                     input_mode,
                     activation_mode,
-                    overlay_visible,
                     stt_ready,
                     stt_engine,
                     stt_device,
@@ -753,9 +899,11 @@ impl AppStore {
                     portable_mode,
                 };
                 // app.js: updateModeButtons / updateActivationButtons は設定側にも反映される
+                // 「ミニHUDオーバーレイを表示」のチェックも HUD の表示に合わせる（次の保存で設定へ入る）
                 if let Some(cfg) = self.config.as_mut() {
                     cfg.input_mode = input_mode;
                     cfg.activation_mode = activation_mode;
+                    cfg.overlay.enabled = overlay_visible;
                 }
             }
             BackendEvent::AudioDevices { devices, selected } => {
@@ -808,9 +956,339 @@ impl AppStore {
             BackendEvent::OverlayStyle { opacity } => {
                 self.hud_opacity = opacity;
             }
-            // Phase 3 以降のタブが受け持つイベント
-            _ => return,
+            ev => {
+                if !self.apply_phase4(ev, cx) {
+                    return;
+                }
+            }
         }
+        cx.notify();
+    }
+
+    /// 音声診断 / ローカルLLM / 詳細設定タブのイベント（app.js の同じ case と同じ文言）。
+    /// 受け持たないイベントなら false。
+    fn apply_phase4(&mut self, ev: BackendEvent, cx: &mut Context<Self>) -> bool {
+        match ev {
+            BackendEvent::SttModels {
+                models,
+                selected,
+                qwen3_installed,
+                llm_models,
+                selected_llm_model,
+                llama_server_path,
+            } => {
+                self.stt_models = SttModelsView {
+                    models,
+                    selected: Some(selected),
+                    qwen3_installed,
+                    llm_models,
+                    selected_llm_model: Some(selected_llm_model),
+                    has_server: llama_server_path.is_some(),
+                };
+                self.stt_models_rev += 1;
+            }
+            BackendEvent::HotkeyStatus { warnings } => {
+                self.hotkey_warning = if warnings.is_empty() {
+                    String::new()
+                } else {
+                    format!("⚠ {}", warnings.join(" / "))
+                };
+            }
+            BackendEvent::DiagnosticsUpdated { items } => {
+                self.diagnostics = items;
+                self.diagnostics_rev += 1;
+                self.ab_results.clear();
+            }
+            BackendEvent::AbCompareResult {
+                id,
+                ok,
+                engine_label,
+                device_name,
+                infer_ms,
+                rtf,
+                text,
+                error,
+            } => {
+                // 箱があるとき（いまの一覧のカード）だけ書く
+                if self.diagnostics.iter().any(|d| d.id == id) {
+                    let text = if ok {
+                        format!(
+                            "[{engine_label} | {device_name} | {infer_ms}ms | RTF {:.2}] {}",
+                            rtf,
+                            if text.is_empty() { "(空)" } else { &text }
+                        )
+                    } else {
+                        format!(
+                            "エラー ({engine_label}): {}",
+                            error.filter(|e| !e.is_empty()).unwrap_or_else(|| "推論失敗".into())
+                        )
+                    };
+                    self.ab_results.insert(id, ResultBox { text, err: !ok });
+                }
+            }
+            BackendEvent::ModelDownloadProgress {
+                model_id,
+                progress,
+                message,
+                done,
+                ok,
+            } => {
+                let line = format!("[{model_id}] {message}");
+                let pct = progress.min(100);
+                self.dl_progress = Some((line.clone(), pct));
+                if !model_id.is_empty()
+                    && (model_id.contains("llm") || model_id.contains("llama-server"))
+                {
+                    self.llm_progress = Some((line, pct));
+                }
+                if done {
+                    let msg = if !message.is_empty() {
+                        message
+                    } else if ok {
+                        "モデル取得完了".into()
+                    } else {
+                        "取得失敗".into()
+                    };
+                    self.show_toast(msg, if ok { ToastLevel::Ok } else { ToastLevel::Error }, cx);
+                    if ok {
+                        self.send(ClientCommand::ListSttModels);
+                        self.send(ClientCommand::GetCatalogInventory);
+                    }
+                }
+            }
+            BackendEvent::HttpAsrHealthResult { ok, message } => {
+                self.http_asr_badge = if ok {
+                    ("HTTP ASR: 接続OK".into(), PillKind::Ok)
+                } else {
+                    ("HTTP ASR: 未接続".into(), PillKind::Warn)
+                };
+                self.show_toast(message, if ok { ToastLevel::Ok } else { ToastLevel::Error }, cx);
+            }
+            BackendEvent::LlmHealthResult { ok, message } => {
+                self.llm_badge = if ok {
+                    ("LLM: 接続OK".into(), PillKind::Ok)
+                } else {
+                    ("LLM: 未接続".into(), PillKind::Warn)
+                };
+                self.show_toast(message, if ok { ToastLevel::Ok } else { ToastLevel::Error }, cx);
+            }
+            BackendEvent::LlmSampleResult {
+                ok,
+                input,
+                output,
+                elapsed_ms,
+                error,
+            } => {
+                let text = if ok {
+                    format!("入力: 「{input}」 → 補正 ({elapsed_ms}ms): 「{output}」")
+                } else {
+                    format!(
+                        "エラー ({elapsed_ms}ms): {}",
+                        error.filter(|e| !e.is_empty()).unwrap_or_else(|| "LLM呼び出し失敗".into())
+                    )
+                };
+                self.llm_sample = Some(ResultBox { text, err: !ok });
+            }
+            BackendEvent::CatalogInventory {
+                hardware,
+                items,
+                bundles,
+                auto_apply_preset_on_download,
+                can_undo_preset,
+                ..
+            } => {
+                self.can_undo_preset = can_undo_preset;
+                if !can_undo_preset {
+                    self.preset_banner = None;
+                }
+                // app.js: チェックをカタログの値に合わせる（保存はしない）
+                if let Some(cfg) = self.config.as_mut() {
+                    cfg.auto_apply_preset_on_download = auto_apply_preset_on_download;
+                }
+                self.url_health.clear();
+                self.catalog = Some(CatalogView {
+                    hardware,
+                    items,
+                    bundles,
+                });
+                self.catalog_rev += 1;
+            }
+            BackendEvent::ModelUrlHealthUpdated { results } => {
+                for r in results {
+                    self.url_health.insert(r.model_id, r.message);
+                }
+            }
+            BackendEvent::OnlineCatalogSynced { summary, .. } => {
+                let msg = if summary.is_empty() {
+                    "カタログを更新しました".to_string()
+                } else {
+                    summary
+                };
+                self.show_toast(msg, ToastLevel::Ok, cx);
+            }
+            BackendEvent::ModelsDiscovered {
+                ok,
+                added,
+                updated,
+                summary,
+            } => {
+                let mut parts = vec![summary];
+                if !added.is_empty() {
+                    parts.push(format!("追加: {}", added.join(" / ")));
+                }
+                if !updated.is_empty() {
+                    parts.push(format!("更新: {}", updated.join(" / ")));
+                }
+                // 改行は HTML では空白 1 つになる（white-space の指定なし）
+                let text = parts
+                    .into_iter()
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.discovery = Some(ResultBox { text, err: !ok });
+            }
+            BackendEvent::PresetAutoApplied {
+                summary, can_undo, ..
+            } => {
+                self.preset_banner = Some(if summary.is_empty() {
+                    "推奨プリセットを適用しました".into()
+                } else {
+                    summary
+                });
+                self.can_undo_preset = can_undo;
+            }
+            BackendEvent::StatsUpdated { summary } => {
+                self.stats = Some(summary);
+            }
+            BackendEvent::BenchmarkCasesUpdated { cases } => {
+                self.bench_cases = Some(cases);
+            }
+            BackendEvent::BenchmarkSuiteResult {
+                results,
+                avg_similarity,
+            } => {
+                let mut text = format!("平均一致率: {:.1}%", avg_similarity * 100.0);
+                for r in results {
+                    text.push(' ');
+                    text.push_str(&format!(
+                        "・{}: 一致 {:.1}% ({}ms) → 「{}」",
+                        r.label,
+                        r.similarity * 100.0,
+                        r.infer_ms,
+                        r.actual_text
+                    ));
+                }
+                self.bench_result = Some(ResultBox::info(text));
+            }
+            BackendEvent::ThreeStageBenchmarkResult { report } => {
+                self.bench3 = Some(Bench3View::Report(report));
+            }
+            BackendEvent::PersonalNgramStatus {
+                entry_count,
+                total_tokens,
+            } => {
+                self.ngram_label = format!("N-gram: {entry_count}語 ({total_tokens}件観測)");
+            }
+            BackendEvent::SpeakerProfileStatus {
+                enrolled,
+                model_installed,
+                enrolling,
+                sample_seconds,
+                ..
+            } => {
+                self.speaker_badge = if enrolling {
+                    ("声紋: 録音中...".into(), PillKind::Active)
+                } else if enrolled {
+                    (format!("声紋: 登録済 ({:.1}s)", sample_seconds), PillKind::Ok)
+                } else if model_installed {
+                    ("声紋: 未登録 (モデル有)".into(), PillKind::Warn)
+                } else {
+                    ("声紋: モデル未導入".into(), PillKind::Plain)
+                };
+            }
+            BackendEvent::AutoTunerResult { proposal } => {
+                self.tuner = Some(TunerView::Proposal(proposal));
+            }
+            BackendEvent::CalibrationWizardResult {
+                score_note,
+                recommended_vad,
+                recommended_eq,
+                recommended_wsola,
+                recommended_noise_engine,
+                ..
+            } => {
+                self.calibration = Some(CalibrationView::Result {
+                    note: score_note,
+                    vad: if recommended_vad != 0.0 { recommended_vad } else { 0.012 },
+                    eq: if recommended_eq != 0.0 { recommended_eq } else { 0.55 },
+                    wsola: recommended_wsola,
+                    noise_engine: if recommended_noise_engine.is_empty() {
+                        "dpdfnet-16k".into()
+                    } else {
+                        recommended_noise_engine
+                    },
+                });
+                self.show_toast("15秒滑舌診断が完了しました", ToastLevel::Ok, cx);
+            }
+            BackendEvent::BackupExported { json } => {
+                // WebView2 のダウンロードと同じく「ダウンロード」フォルダへ保存する
+                let json = if json.is_empty() { "{}".to_string() } else { json };
+                match super::win32::save_to_downloads("voxdrop-backup-v1.6.json", json.as_bytes()) {
+                    Ok(_) => self.show_toast(
+                        "設定と辞書のバックアップJSONをダウンロードしました",
+                        ToastLevel::Ok,
+                        cx,
+                    ),
+                    Err(e) => self.show_toast(
+                        format!("バックアップの保存に失敗しました: {e}"),
+                        ToastLevel::Error,
+                        cx,
+                    ),
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// 確認・入力の枠を出す（window.confirm / window.prompt）
+    pub fn open_dialog(&mut self, message: impl Into<String>, prompt: Option<String>, action: DialogAction, cx: &mut Context<Self>) {
+        self.dialog = Some(DialogView {
+            message: message.into(),
+            prompt,
+            action,
+        });
+        self.dialog_rev += 1;
+        self.last_targets = UiTargets::MAIN;
+        cx.notify();
+    }
+
+    /// 枠の OK（prompt の入力は `text`）
+    pub fn confirm_dialog(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(d) = self.dialog.take() else { return };
+        match d.action {
+            DialogAction::ClearSpeaker => self.send(ClientCommand::ClearSpeakerProfile),
+            DialogAction::CleanupModels => self.send(ClientCommand::CleanupUnusedModels),
+            DialogAction::ResetStats => self.send(ClientCommand::ResetStats),
+            DialogAction::DeleteModel(model_id) => self.send(ClientCommand::DeleteModel { model_id }),
+            DialogAction::SaveBench(diag_id) => {
+                // prompt でキャンセル・空なら何もしない
+                let exp = text.trim();
+                if !exp.is_empty() {
+                    self.send(ClientCommand::SaveBenchmarkCase {
+                        diag_id,
+                        expected_text: exp.to_string(),
+                    });
+                }
+            }
+        }
+        self.last_targets = UiTargets::MAIN;
+        cx.notify();
+    }
+
+    pub fn cancel_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.last_targets = UiTargets::MAIN;
         cx.notify();
     }
 }

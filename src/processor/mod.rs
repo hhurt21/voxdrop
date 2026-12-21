@@ -23,6 +23,7 @@ pub struct ProcessedUtterance {
 /// 2. Discord target switching via passphrase (with phonetic tolerance)
 /// 3. Voice command extraction (exact + phonetic fuzzy matching #4)
 /// 4. Snippet macros (#10), Emoji aliases (#12), Discord markdown formatting (#24), and punctuation rules
+#[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
 pub fn process_transcript_full(
     raw: &str,
     filter_cfg: &TextFilterConfig,
@@ -101,6 +102,7 @@ pub fn process_transcript_full_v18(
 }
 
 /// Backward-compatible pipeline helper.
+#[cfg_attr(not(test), allow(dead_code))] // 本体からは呼ばない（テストで使う）
 pub fn process_transcript(
     raw: &str,
     filter_cfg: &TextFilterConfig,
