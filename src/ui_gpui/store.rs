@@ -952,7 +952,12 @@ impl AppStore {
                     cx,
                 );
                 if targets.main {
-                    self.show_toast(format!("[PostMessage送信失敗: {code}] {detail}"), ToastLevel::Error, cx);
+                    let msg = if detail.is_empty() {
+                        format!("送信失敗 [{code}]")
+                    } else {
+                        detail
+                    };
+                    self.show_toast(msg, ToastLevel::Error, cx);
                 }
                 self.last_targets = targets;
             }

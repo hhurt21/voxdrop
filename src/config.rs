@@ -243,9 +243,9 @@ impl Default for VadConfig {
     fn default() -> Self {
         Self {
             threshold: 0.012,
-            silence_ms: 620,
+            silence_ms: 400,
             min_speech_ms: 100,
-            pre_roll_ms: 500,
+            pre_roll_ms: 450,
             max_utterance_ms: 22000,
             silero_model_path: String::new(),
             auto_adjust: true,
@@ -749,7 +749,7 @@ impl Default for AccuracyPipelineConfig {
             overlap_sec: 0.9,
             beam_size: 5,
             temperature_fallback: true,
-            two_pass_rescue: true,
+            two_pass_rescue: false,
             ultimate_ensemble: false,
             secondary_engine: "sherpa-qwen3".into(),
             context_prompt_injection: true,
@@ -1100,7 +1100,7 @@ fn default_true_flag() -> bool {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            config_version: 2,
+            config_version: 3,
             input_mode: InputMode::Draft,
             activation_mode: ActivationMode::Vad,
             audio_device: None,
@@ -1143,14 +1143,33 @@ impl AppConfig {
                 self.noise_cancel.dpdfnet_attenuation_limit_db.abs().clamp(0.0, 60.0);
             changed = true;
         }
-        if self.config_version >= 2 {
+        if self.config_version >= 3 {
             return changed;
         }
-        if self.vad.silence_ms < 550 {
-            self.vad.silence_ms = 620;
+        if self.config_version == 2 {
+            // v2 -> v3: shorten heavy VAD silence / 2-pass defaults for natural conversational latency
+            if self.vad.silence_ms == 620 {
+                self.vad.silence_ms = 400;
+            } else if self.vad.silence_ms == 750 {
+                self.vad.silence_ms = 300;
+            }
+            if self.vad.pre_roll_ms == 500 || self.vad.pre_roll_ms == 520 {
+                self.vad.pre_roll_ms = 450;
+            }
+            self.stt.accuracy.two_pass_rescue = false;
+            if self.stt.engine.eq_ignore_ascii_case("whisper-cpp")
+                && self.stt.model_file.trim().is_empty()
+            {
+                self.stt.engine = "auto".into();
+            }
+            self.config_version = 3;
+            return true;
         }
-        if self.vad.pre_roll_ms < 450 {
-            self.vad.pre_roll_ms = 500;
+        if self.vad.silence_ms < 300 {
+            self.vad.silence_ms = 400;
+        }
+        if self.vad.pre_roll_ms < 400 {
+            self.vad.pre_roll_ms = 450;
         }
         if self.vad.min_speech_ms > 120 {
             self.vad.min_speech_ms = 100;
@@ -1165,7 +1184,8 @@ impl AppConfig {
             self.noise_cancel.strength = 0.20;
         }
         self.noise_cancel.noise_gate_enabled = false;
-        self.config_version = 2;
+        self.stt.accuracy.two_pass_rescue = false;
+        self.config_version = 3;
         true
     }
 
@@ -1214,9 +1234,9 @@ impl AppConfig {
             let _ = cfg.save_to(&path);
             return (cfg, path);
         }
-        match Self::load_from(&path) {
-            Ok(mut cfg) => {
-                if cfg.migrate() {
+        match Self::load_from_inner(&path) {
+            Ok((cfg, migrated)) => {
+                if migrated {
                     let _ = cfg.save_to(&path);
                 }
                 (cfg, path)
@@ -1234,14 +1254,19 @@ impl AppConfig {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn load_from(path: &Path) -> Result<Self, String> {
+        Self::load_from_inner(path).map(|(cfg, _)| cfg)
+    }
+
+    fn load_from_inner(path: &Path) -> Result<(Self, bool), String> {
         let content = fs::read_to_string(path).map_err(|e| {
             format!("設定ファイルの読み込みに失敗しました ({}): {}", path.display(), e)
         })?;
         let mut cfg = serde_json::from_str::<Self>(&content)
             .map_err(|e| format!("設定JSONの解析に失敗しました ({}): {}", path.display(), e))?;
-        cfg.migrate();
-        Ok(cfg)
+        let migrated = cfg.migrate();
+        Ok((cfg, migrated))
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
@@ -1363,16 +1388,33 @@ mod tests {
         let mut cfg: AppConfig = serde_json::from_str(legacy_json).expect("parse legacy");
         assert_eq!(cfg.config_version, 0);
         assert!(cfg.migrate());
-        assert_eq!(cfg.config_version, 2);
-        assert_eq!(cfg.vad.silence_ms, 620);
-        assert_eq!(cfg.vad.pre_roll_ms, 500);
+        assert_eq!(cfg.config_version, 3);
+        assert_eq!(cfg.vad.silence_ms, 320);
+        assert_eq!(cfg.vad.pre_roll_ms, 450);
         assert_eq!(cfg.vad.min_speech_ms, 100);
         assert_eq!(cfg.vad.max_utterance_ms, 22000);
         assert!((cfg.vad.threshold - 0.012).abs() < 1e-6);
         assert!((cfg.noise_cancel.strength - 0.20).abs() < 1e-6);
         assert!(!cfg.noise_cancel.noise_gate_enabled);
+        assert!(!cfg.stt.accuracy.two_pass_rescue);
         assert_eq!(cfg.filter.dictionary.len(), 1);
         assert_eq!(cfg.filter.dictionary[0].to, "TEST");
+        assert!(!cfg.migrate());
+    }
+
+    #[test]
+    fn migrates_v2_heavy_silence_and_rescue_to_fast_v3() {
+        let v2_json = r#"{
+            "config_version": 2,
+            "vad": { "silence_ms": 750, "pre_roll_ms": 520 },
+            "stt": { "accuracy": { "two_pass_rescue": true } }
+        }"#;
+        let mut cfg: AppConfig = serde_json::from_str(v2_json).expect("parse v2");
+        assert!(cfg.migrate());
+        assert_eq!(cfg.config_version, 3);
+        assert_eq!(cfg.vad.silence_ms, 300);
+        assert_eq!(cfg.vad.pre_roll_ms, 450);
+        assert!(!cfg.stt.accuracy.two_pass_rescue);
         assert!(!cfg.migrate());
     }
 

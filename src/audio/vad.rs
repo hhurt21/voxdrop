@@ -527,7 +527,9 @@ mod tests {
 
     #[test]
     fn conversational_breath_pause_and_soft_tail_stay_connected_with_clean_stt_audio() {
-        let cfg = VadConfig::default(); // silence_ms = 620
+        let mut cfg = VadConfig::default();
+        assert_eq!(cfg.silence_ms, 400);
+        cfg.silence_ms = 620;
         let mut vad = VadSegmenter::new(cfg);
 
         // Loud start on VAD path vs clean un-gated STT path

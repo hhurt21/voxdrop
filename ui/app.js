@@ -892,6 +892,7 @@
     }
 
     const llm = acc.llm || {};
+    if ($("chkQuickLlmEnabled")) $("chkQuickLlmEnabled").checked = !!llm.enabled;
     $("chkLlmEnabled").checked = !!llm.enabled;
     $("llmBaseUrl").value = llm.base_url || "http://127.0.0.1:8081";
     $("llmEndpointPath").value = llm.endpoint_path || "/v1/chat/completions";
@@ -1925,6 +1926,16 @@
     $("chkAutoNewline").checked = $("chkQuickAutoNewline").checked;
     saveNow();
   });
+  if ($("chkQuickLlmEnabled")) {
+    $("chkQuickLlmEnabled").addEventListener("change", () => {
+      $("chkLlmEnabled").checked = $("chkQuickLlmEnabled").checked;
+      saveNow();
+    });
+  }
+  $("chkLlmEnabled").addEventListener("change", () => {
+    if ($("chkQuickLlmEnabled")) $("chkQuickLlmEnabled").checked = $("chkLlmEnabled").checked;
+    saveNow();
+  });
   $("chkStripPunct").addEventListener("change", saveNow);
   $("chkAppendPeriod").addEventListener("change", saveNow);
 
@@ -2469,25 +2480,25 @@
     normal: {
       label: "通常会話（推奨）",
       threshold: 0.012,
-      silence_ms: 620,
+      silence_ms: 400,
       min_speech_ms: 100,
-      pre_roll_ms: 500,
+      pre_roll_ms: 450,
       auto_adjust: true,
     },
     fast: {
       label: "早口・連続",
       threshold: 0.010,
-      silence_ms: 750,
+      silence_ms: 300,
       min_speech_ms: 80,
-      pre_roll_ms: 520,
+      pre_roll_ms: 400,
       auto_adjust: true,
     },
     slow: {
       label: "ゆっくり・小声",
       threshold: 0.007,
-      silence_ms: 850,
+      silence_ms: 680,
       min_speech_ms: 100,
-      pre_roll_ms: 600,
+      pre_roll_ms: 550,
       auto_adjust: true,
     },
   };
@@ -3715,7 +3726,7 @@
         break;
       }
       case "PostSendError":
-        showToast(`[PostMessage送信失敗: ${ev.code}] ${ev.detail}`, "error");
+        showToast(ev.detail || `送信失敗 [${ev.code}]`, "error");
         break;
     }
   };

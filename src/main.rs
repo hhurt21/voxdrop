@@ -1122,7 +1122,7 @@ fn spawn_stt_worker(
                         }
 
                         let needs_rescue = accuracy.two_pass_rescue
-                            && (p_conf.avg_prob < 0.55
+                            && ((engine.id() == "whisper-cpp" && p_conf.avg_prob < 0.45)
                                 || stt::ensemble::looks_low_confidence(&p_conf.text, duration_sec));
                         if accuracy.ultimate_ensemble || needs_rescue {
                             let _ = proxy.send_event(UserEvent::PhaseUpdate("rescuing".into()));
@@ -1236,7 +1236,9 @@ fn spawn_stt_worker(
                     }
                 }
                 SttWorkerMsg::TranscribePreview { samples, ctx } => {
-                    if engine.is_ready() {
+                    // Haas (--live-stdin) runs through a single stdin pipe in ~0.2-0.3s at utterance end,
+                    // so skipping mid-speech previews prevents mutex stalls behind preview runs.
+                    if engine.is_ready() && engine.id() != "haas-gguf" {
                         if let Ok(pv_txt) = engine.transcribe_with_context(&samples, &ctx) {
                             let clean = pv_txt.trim().to_string();
                             if !clean.is_empty() {
@@ -4762,6 +4764,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 } else {
                     sound_player.play(SoundKind::Cancel, &state.config.sound);
+                    let mut emitted_post_send_error = false;
                     for code in [
                         "profile_modal_stuck",
                         "composer_not_found",
@@ -4776,15 +4779,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     detail: message.clone(),
                                 },
                             );
+                            emitted_post_send_error = true;
                             break;
                         }
                     }
-                    ui.emit(
-                        &BackendEvent::Toast {
-                            level: "error".into(),
-                            message,
-                        },
-                    );
+                    if !emitted_post_send_error {
+                        ui.emit(
+                            &BackendEvent::Toast {
+                                level: "error".into(),
+                                message,
+                            },
+                        );
+                    }
                 }
             }
             UserEvent::TtsStatus(status) => {
@@ -5122,6 +5128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             || state.config.stt.threads != config.stt.threads
                             || state.config.stt.haas_mode != config.stt.haas_mode
                             || state.config.stt.http_asr != config.stt.http_asr;
+                        let prev_llm_enabled = state.config.stt.accuracy.llm.enabled;
                         let hotkeys_changed = state.config.hotkeys != config.hotkeys;
                         let autostart_changed = state.config.auto_start != config.auto_start;
                         let should_launch_http_asr = config.stt.engine.eq_ignore_ascii_case("local-http")
@@ -5196,6 +5203,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     rt_dir.as_deref(),
                                 );
                                 let _ = lp.send_event(UserEvent::LlmHealthDone(res));
+                            });
+                        } else if prev_llm_enabled && !state.config.stt.accuracy.llm.enabled {
+                            thread::spawn(|| {
+                                stt::llm_corrector::stop_llm_server_if_started_by_us();
                             });
                         }
 

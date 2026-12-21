@@ -302,6 +302,20 @@ impl LocalLlmTab {
         })
     }
 
+    fn check_save(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        checked: bool,
+        set: fn(&mut AppConfig, bool),
+    ) -> impl IntoElement {
+        let store = self.store.clone();
+        widgets::checkbox_row(id, label, checked, false, move |v, _, cx| {
+            let v = *v;
+            store.update(cx, |s, cx| s.edit_config_and_save(|c| set(c, v), cx))
+        })
+    }
+
     /// サーバー・モデルの取得ボタン（DownloadModel）
     fn download(
         &self,
@@ -672,7 +686,7 @@ impl Render for LocalLlmTab {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(self.check(
+                    .child(self.check_save(
                         "chkLlmEnabled",
                         "認識後の誤字・空耳をローカルLLMで文脈補正する",
                         llm.enabled,

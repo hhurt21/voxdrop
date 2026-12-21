@@ -607,19 +607,31 @@ fn send_enter_with_verify_and_retry(allowed_processes: &[String]) -> Result<(), 
         }
 
         input::send_key_action(KeyAction::Enter)?;
-        if attempt == 2 {
+        if attempt >= 1 {
             if let Some((_, render_hwnd)) = window::find_discord_render_hwnd(allowed_processes) {
                 let _ = input::post_enter_window_message(render_hwnd);
             }
         }
 
-        let check_wait = if attempt == 0 { 130 } else { 170 };
-        thread::sleep(Duration::from_millis(check_wait));
+        let initial_wait = if attempt == 0 { 140 } else { 180 };
+        thread::sleep(Duration::from_millis(initial_wait));
 
-        match uia::read_main_composer_text_no_mouse(allowed_processes) {
-            Some(rem) if rem.trim().is_empty() => return Ok(()),
-            None => return Ok(()),
-            Some(_) => continue,
+        // Chromium UIA sometimes lags Slate.js clear by ~50-100ms; poll briefly before retrying.
+        let mut still_non_empty = false;
+        for poll in 0..3 {
+            match uia::read_main_composer_text_no_mouse(allowed_processes) {
+                Some(rem) if rem.trim().is_empty() => return Ok(()),
+                None => return Ok(()),
+                Some(_) => {
+                    still_non_empty = true;
+                    if poll < 2 {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+        if !still_non_empty {
+            return Ok(());
         }
     }
     // 文字は入力欄に残っている（消えてはいない）が、送れていないことは知らせる

@@ -1017,6 +1017,32 @@ pub fn focus_main_composer_verified_no_mouse(
     }
 }
 
+/// Strips zero-width/BOM characters and filters out Discord ARIA placeholder labels from
+/// Chromium UIA `ValuePattern` / `TextPattern` reads so empty composers accurately report `""`.
+pub fn clean_composer_text(raw: &str, elem_label: &str) -> String {
+    let stripped: String = raw
+        .chars()
+        .filter(|&c| !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{2060}'))
+        .map(|c| if c == '\u{00A0}' { ' ' } else { c })
+        .collect();
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let label_trimmed = elem_label.trim();
+    if !label_trimmed.is_empty() && trimmed == label_trimmed {
+        return String::new();
+    }
+    if trimmed.ends_with("へメッセージを送信")
+        || trimmed.ends_with("にメッセージを送信")
+        || trimmed.starts_with("Message @")
+        || trimmed.starts_with("Message #")
+    {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
 /// Reads the current text inside Discord's main chat composer using UIA ValuePattern or TextPattern.
 pub fn read_main_composer_text_no_mouse(allowed_processes: &[String]) -> Option<String> {
     let (hwnd, _) = find_discord_window(allowed_processes)?;
@@ -1031,18 +1057,22 @@ pub fn read_main_composer_text_no_mouse(allowed_processes: &[String]) -> Option<
         {
             if let Ok(root) = uia.ElementFromHandle(hwnd) {
                 if let Some((elem, _)) = find_best_composer_element(&root, &uia, win_rect) {
+                    let elem_label = elem
+                        .CurrentName()
+                        .map(|b| b.to_string())
+                        .unwrap_or_default();
                     if let Ok(vp) =
                         elem.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                     {
                         if let Ok(val) = vp.CurrentValue() {
-                            text_out = Some(val.to_string());
+                            text_out = Some(clean_composer_text(&val.to_string(), &elem_label));
                         }
                     } else if let Ok(tp) =
                         elem.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                     {
                         if let Ok(range) = tp.DocumentRange() {
                             if let Ok(val) = range.GetText(-1) {
-                                text_out = Some(val.to_string());
+                                text_out = Some(clean_composer_text(&val.to_string(), &elem_label));
                             }
                         }
                     }
@@ -1243,5 +1273,20 @@ mod tests {
             Some("alice".into())
         );
         assert_eq!(clean_friend_label("Nitro"), None);
+    }
+
+    #[test]
+    fn cleans_zero_width_and_placeholder_from_composer_text() {
+        assert_eq!(clean_composer_text("\u{200B}\u{FEFF}\n  ", "@すいてん へメッセージを送信"), "");
+        assert_eq!(
+            clean_composer_text("@すいてん へメッセージを送信", "@すいてん へメッセージを送信"),
+            ""
+        );
+        assert_eq!(clean_composer_text("Message @alice", ""), "");
+        assert_eq!(clean_composer_text("#general へメッセージを送信", ""), "");
+        assert_eq!(
+            clean_composer_text("\u{200B}こんにちは\u{00A0}", "@すいてん へメッセージを送信"),
+            "こんにちは"
+        );
     }
 }

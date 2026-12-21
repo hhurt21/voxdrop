@@ -163,25 +163,25 @@ const VAD_PRESETS: [VadPreset; 3] = [
         key: ConversationPreset::Normal,
         label: "通常会話（推奨）",
         threshold: 0.012,
-        silence_ms: 620,
+        silence_ms: 400,
         min_speech_ms: 100,
-        pre_roll_ms: 500,
+        pre_roll_ms: 450,
     },
     VadPreset {
         key: ConversationPreset::Fast,
         label: "早口・連続",
         threshold: 0.010,
-        silence_ms: 750,
+        silence_ms: 300,
         min_speech_ms: 80,
-        pre_roll_ms: 520,
+        pre_roll_ms: 400,
     },
     VadPreset {
         key: ConversationPreset::Slow,
         label: "ゆっくり・小声",
         threshold: 0.007,
-        silence_ms: 850,
+        silence_ms: 680,
         min_speech_ms: 100,
-        pre_roll_ms: 600,
+        pre_roll_ms: 550,
     },
 ];
 
@@ -1190,7 +1190,13 @@ impl Dashboard {
             .as_ref()
             .map(|c| c.filter.auto_newline)
             .unwrap_or(true);
+        let llm_enabled = store
+            .config
+            .as_ref()
+            .map(|c| c.stt.accuracy.llm.enabled)
+            .unwrap_or(false);
         let preview = store.streaming_preview.clone();
+        let s_llm = self.store.clone();
         let s_nl = self.store.clone();
         let s_clear = self.store.clone();
         let s_send = self.store.clone();
@@ -1201,6 +1207,21 @@ impl Dashboard {
                     .child(widgets::card_title("ドラフト（下書き）バッファ"))
                     .child(
                         widgets::row()
+                            .child(widgets::titled(
+                                widgets::checkbox_row(
+                                    "chkQuickLlmEnabled",
+                                    "ローカルLLM補正",
+                                    llm_enabled,
+                                    true,
+                                    move |v: &bool, _, cx| {
+                                        let v = *v;
+                                        s_llm.update(cx, |s, cx| {
+                                            s.edit_config_and_save(|c| c.stt.accuracy.llm.enabled = v, cx);
+                                        });
+                                    },
+                                ),
+                                "認識後にローカルLLMで誤字・空耳を文脈補正します（OFFにすると文字出力が最速になります）",
+                            ))
                             .child(widgets::titled(
                                 widgets::checkbox_row(
                                     "chkQuickAutoNewline",
