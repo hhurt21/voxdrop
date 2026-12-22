@@ -60,12 +60,18 @@ impl TrayManager {
         let icon_speaking = build_badge_icon([88, 101, 242], [255, 255, 255])?;
         let icon_sleeping = build_badge_icon([240, 178, 50], [30, 31, 34])?;
 
+        // 前回が強制終了だと、アイコンだけがトレイに残る。新しく出す前に消す
+        let handle_file = crate::config::AppConfig::app_data_dir().join("tray_icon.txt");
+        remove_leftover_icon(&handle_file);
+
         let tray_icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("VoxDrop - 待機中 (OFF)")
             .with_icon(icon_muted.clone())
             .build()
             .map_err(|e| format!("システムトレイの作成に失敗しました: {}", e))?;
+
+        let _ = std::fs::write(&handle_file, (tray_icon.window_handle() as isize).to_string());
 
         let on_action = std::sync::Arc::new(on_action);
         let on_menu = on_action.clone();
@@ -150,6 +156,47 @@ impl TrayManager {
     }
 }
 
+/// tray-icon がアイコンに付ける番号の候補。0.21 では 2（ID を作るときにも 1 つ数えるため）だが、
+/// 部品の中の数え方なので少し広めに見る。窓は前回の VoxDrop の物なので、ほかのアプリの分は消えない。
+const TRAY_UIDS: std::ops::RangeInclusive<u32> = 1..=4;
+
+/// 控えておいた前回のアイコンの窓番号を読む。壊れていれば None
+fn parse_handle(text: &str) -> Option<isize> {
+    text.trim().parse::<isize>().ok().filter(|h| *h != 0)
+}
+
+/// 強制終了で残った前回のアイコンを消す。消したら true。
+/// 窓がまだ生きているときは、同じ番号を別のアプリが使っているかもしれないので触らない。
+fn remove_leftover_icon(handle_file: &std::path::Path) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIM_DELETE, NOTIFYICONDATAW};
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+
+    let Some(old) = std::fs::read_to_string(handle_file)
+        .ok()
+        .and_then(|t| parse_handle(&t))
+    else {
+        return false;
+    };
+    let hwnd = HWND(old as *mut core::ffi::c_void);
+    unsafe {
+        if IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        let mut removed = false;
+        for uid in TRAY_UIDS {
+            let data = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: uid,
+                ..Default::default()
+            };
+            removed |= Shell_NotifyIconW(NIM_DELETE, &data).as_bool();
+        }
+        removed
+    }
+}
+
 /// Generates a crisp 32x32 RGBA circular microphone-style icon in memory.
 pub fn generate_badge_rgba(bg: [u8; 3], fg: [u8; 3]) -> Vec<u8> {
     const SIZE: usize = 32;
@@ -196,4 +243,18 @@ pub fn generate_badge_rgba(bg: [u8; 3], fg: [u8; 3]) -> Vec<u8> {
 fn build_badge_icon(bg: [u8; 3], fg: [u8; 3]) -> Result<Icon, String> {
     let rgba = generate_badge_rgba(bg, fg);
     Icon::from_rgba(rgba, 32, 32).map_err(|e| format!("アイコン生成に失敗しました: {}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leftover_handle_is_parsed_safely() {
+        assert_eq!(parse_handle("123456\n"), Some(123456));
+        assert_eq!(parse_handle("0"), None);
+        assert_eq!(parse_handle(""), None);
+        assert_eq!(parse_handle("abc"), None);
+        assert!(!remove_leftover_icon(std::path::Path::new("no-such-file.txt")));
+    }
 }
