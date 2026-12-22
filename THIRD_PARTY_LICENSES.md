@@ -54,6 +54,10 @@ VoxDrop incorporates or interacts with the following third-party open-source sof
 - License: Apache License 2.0
 - Notice: Downloaded optionally on demand by the user into `models/`; not bundled inside `voxdrop.exe`.
 
+### chibi-tts / chibi-yomi (Backup Voice)
+- Source: https://github.com/simulacra-inc/chibi-runtime (vendored in `vendor/chibi`), model data from https://huggingface.co/simulacra-inc/chibi-tts and https://huggingface.co/simulacra-inc/chibi-yomi (downloaded on first use, not bundled)
+- License: Apache License 2.0 (runtime source code; see `vendor/chibi/LICENSE`)
+
 ## Rust Crates (Cargo Dependencies)
 
 VoxDrop is built with open-source Rust crates (including `tao`, `wry`, `tray-icon`, `global-hotkey`, `cpal`, `rodio`, `windows`, `windows-core`, `arboard`, `serde`, `serde_json`, `regex`, `flate2`, and their transitive dependencies), each distributed under its respective license (primarily MIT / Apache-2.0 / BSD-3-Clause).

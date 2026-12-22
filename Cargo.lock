@@ -1079,6 +1079,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "chibi-core"
+version = "0.1.0"
+
+[[package]]
+name = "chibi-tts"
+version = "0.1.0"
+dependencies = [
+ "chibi-core",
+]
+
+[[package]]
+name = "chibi-yomi"
+version = "0.1.0"
+dependencies = [
+ "chibi-core",
+]
+
+[[package]]
 name = "cipher"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8962,6 +8980,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
+name = "tsubu-speech"
+version = "0.1.0"
+dependencies = [
+ "chibi-core",
+ "chibi-tts",
+ "chibi-yomi",
+]
+
+[[package]]
 name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9232,6 +9259,7 @@ dependencies = [
  "serde_json",
  "tao",
  "tray-icon",
+ "tsubu-speech",
  "wasmi",
  "windows 0.61.3",
  "windows-core 0.61.2",

@@ -5,7 +5,7 @@
 
 use super::dashboard::{input_select, new_opt_select, Opt, OptSelect};
 use super::fields::{gen_id, join_csv, plain_input, set_text, split_csv, text_of};
-use super::store::{is_friend, target_display_name, AppStore, ToastLevel};
+use super::store::{is_friend, target_display_name, AppStore, Tab, ToastLevel};
 use super::theme as t;
 use super::widgets::{self, field3, form_grid_3, input, tag_badge, BtnKind, TagKind};
 use crate::config::{DiscordTarget, DiscordTargetKind};
@@ -261,6 +261,7 @@ pub struct ChannelsTab {
     channel: Entity<InputState>,
     webhook: Entity<InputState>,
     editing: Option<String>,
+    seen_main_rev: u64,
     seen_fill_rev: u64,
     _subs: Vec<gpui_kit::Subscription>,
 }
@@ -270,13 +271,17 @@ impl ChannelsTab {
         let mut subs = Vec::new();
         subs.push(
             cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
-                let (rev, fill) = {
+                let (main_rev, rev, active) = {
                     let s = store.read(cx);
-                    (s.url_fill_rev, s.url_fill.clone())
+                    (s.main_rev, s.url_fill_rev, s.active_tab == Tab::Channels)
                 };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 if rev != this.seen_fill_rev {
                     this.seen_fill_rev = rev;
-                    if let Some(d) = fill.filter(|d| !d.is_dm) {
+                    if let Some(d) = store.read(cx).url_fill.clone().filter(|d| !d.is_dm) {
                         // app.js btnUrlApply（チャンネル側）
                         this.reset(window, cx);
                         set_text(&this.guild, d.guild_id, window, cx);
@@ -284,12 +289,15 @@ impl ChannelsTab {
                         this.name.update(cx, |s, cx| s.focus(window, cx));
                     }
                 }
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
         );
-        let seen_fill_rev = store.read(cx).url_fill_rev;
+        let (seen_main_rev, seen_fill_rev) = {
+            let s = store.read(cx);
+            (s.main_rev, s.url_fill_rev)
+        };
         Self {
             url: plain_input(
                 "Discord のチャンネルURLを貼り付けるとサーバーID・チャンネルIDを自動入力します",
@@ -304,6 +312,7 @@ impl ChannelsTab {
             webhook: plain_input("https://discord.com/api/webhooks/...", window, cx),
             store,
             editing: None,
+            seen_main_rev,
             seen_fill_rev,
             _subs: subs,
         }
@@ -642,6 +651,7 @@ pub struct FriendsTab {
     user: Entity<InputState>,
     prepend: bool,
     editing: Option<String>,
+    seen_main_rev: u64,
     seen_fill_rev: u64,
     _subs: Vec<gpui_kit::Subscription>,
 }
@@ -651,20 +661,24 @@ impl FriendsTab {
         let mut subs = Vec::new();
         subs.push(
             cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
-                let (rev, fill) = {
+                let (main_rev, rev, active) = {
                     let s = store.read(cx);
-                    (s.url_fill_rev, s.url_fill.clone())
+                    (s.main_rev, s.url_fill_rev, s.active_tab == Tab::Friends)
                 };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 if rev != this.seen_fill_rev {
                     this.seen_fill_rev = rev;
-                    if let Some(d) = fill.filter(|d| d.is_dm) {
+                    if let Some(d) = store.read(cx).url_fill.clone().filter(|d| d.is_dm) {
                         // app.js btnUrlApply（DM 側）
                         this.reset(window, cx);
                         set_text(&this.channel, d.channel_id, window, cx);
                         this.name.update(cx, |s, cx| s.focus(window, cx));
                     }
                 }
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
@@ -680,7 +694,10 @@ impl FriendsTab {
         kind.update(cx, |s, cx| {
             s.set_selected_value(&"dm".to_string(), window, cx)
         });
-        let seen_fill_rev = store.read(cx).url_fill_rev;
+        let (seen_main_rev, seen_fill_rev) = {
+            let s = store.read(cx);
+            (s.main_rev, s.url_fill_rev)
+        };
         Self {
             url: plain_input(
                 "DM画面のURL（https://discord.com/channels/@me/...）を貼るとDMチャンネルIDを自動入力します",
@@ -695,6 +712,7 @@ impl FriendsTab {
             prepend: false,
             store,
             editing: None,
+            seen_main_rev,
             seen_fill_rev,
             _subs: subs,
         }

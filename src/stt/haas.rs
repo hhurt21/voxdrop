@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -22,13 +22,14 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-#[cfg(windows)]
-const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
 const SHA_FILE: &str = "haas-gguf.sha256";
-const PAD_SECS: f32 = 0.5;
-const PAUSE_SECS: &str = "0.3";
+const PAD_SECS: f32 = 0.35;
+const PAUSE_SECS: &str = "0.25";
 const MAX_FRAME_SECS: usize = 55;
+/// 確定しなかった文を押し出すために足す無音（0.4 秒）と、その回数。
+const FLUSH_SAMPLES: usize = 6_400;
+const FLUSH_TRIES: usize = 3;
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_HOTWORDS: usize = 64;
@@ -340,6 +341,14 @@ pub fn new_committed(line: &str, committed_before: &str) -> (String, String) {
     (added.trim().to_string(), committed)
 }
 
+/// 出力行のうち、まだ確定していない文（`committed\tdraft` の後ろ側）。
+fn draft_of(line: &str) -> String {
+    line.trim_end_matches(['\r', '\n'])
+        .split_once('\t')
+        .map(|(_, d)| d.trim().to_string())
+        .unwrap_or_default()
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct SpawnOpts {
     exe: PathBuf,
@@ -371,7 +380,7 @@ impl ResidentProcess {
         .stderr(Stdio::null());
         #[cfg(windows)]
         {
-            cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+            cmd.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = cmd
             .spawn()
@@ -440,7 +449,28 @@ impl ResidentProcess {
         }
     }
 
-    fn send_one(&mut self, samples_16k: &[f32]) -> Result<String, String> {
+    /// 1 発話を送って、確定した文を受け取る。
+    ///
+    /// 確定しないまま残った文（下書き）があると、次の発話の頭にくっついて出てしまう。
+    /// 残っているあいだは無音を足して、この発話のうちに確定させる。
+    /// 戻り値の bool が true なら、それでも残ったので常駐プロセスを作り直す必要がある。
+    fn send_one(&mut self, samples_16k: &[f32]) -> Result<(String, bool), String> {
+        let (mut text, mut draft) = self.exchange(samples_16k)?;
+        for _ in 0..FLUSH_TRIES {
+            if draft.is_empty() {
+                return Ok((text, false));
+            }
+            let (more, rest) = self.exchange(&[0.0; FLUSH_SAMPLES])?;
+            text.push_str(&more);
+            draft = rest;
+        }
+        let stuck = !draft.is_empty();
+        text.push_str(&draft);
+        Ok((text, stuck))
+    }
+
+    /// 音声を送り、（新しく確定した文, まだ確定していない文）を受け取る。
+    fn exchange(&mut self, samples_16k: &[f32]) -> Result<(String, String), String> {
         let bytes = frame_bytes(samples_16k);
         self.stdin
             .write_all(&bytes)
@@ -457,7 +487,7 @@ impl ResidentProcess {
             })??;
         let (added, committed) = new_committed(&line, &self.committed);
         self.committed = committed;
-        Ok(added)
+        Ok((added, draft_of(&line)))
     }
 }
 
@@ -476,8 +506,8 @@ pub struct HaasResidentEngine {
     model: PathBuf,
     mode: &'static str,
     threads: u32,
-    words: Mutex<Vec<String>>,
-    proc: Mutex<Option<ResidentProcess>>,
+    words: Arc<Mutex<Vec<String>>>,
+    proc: Arc<Mutex<Option<ResidentProcess>>>,
 }
 
 impl HaasResidentEngine {
@@ -496,7 +526,9 @@ impl HaasResidentEngine {
             )
         })?;
         let threads = if cfg.threads == 0 {
-            4
+            std::thread::available_parallelism()
+                .map(|n| (n.get() as u32 / 2).clamp(4, 8))
+                .unwrap_or(6)
         } else {
             cfg.threads.clamp(1, 16)
         };
@@ -543,8 +575,8 @@ impl HaasResidentEngine {
             model,
             mode,
             threads,
-            words: Mutex::new(Vec::new()),
-            proc: Mutex::new(Some(initial_proc)),
+            words: Arc::new(Mutex::new(Vec::new())),
+            proc: Arc::new(Mutex::new(Some(initial_proc))),
         })
     }
 
@@ -587,39 +619,57 @@ impl SttEngine for HaasResidentEngine {
 
     fn set_prompt_hints(&self, hints: &str) {
         let parsed = parse_hint_words(hints);
-        if let Ok(mut g) = self.words.lock() {
-            *g = parsed;
+        match self.words.lock() {
+            Ok(mut g) if *g != parsed => *g = parsed,
+            _ => return,
         }
+        // 語は起動時の引数でしか渡せない。発話を待たせないように新しいプロセスを裏で用意し、
+        // 準備ができてから入れ替える（それまでは今のプロセスで認識を続ける）。
+        let wanted = self.current_opts();
+        let (words, proc) = (Arc::clone(&self.words), Arc::clone(&self.proc));
+        thread::spawn(move || match ResidentProcess::spawn(wanted) {
+            Ok(fresh) => {
+                let Ok(mut slot) = proc.lock() else { return };
+                // 用意しているあいだに語がまた変わっていたら、あとから来たほうに任せる
+                if words.lock().is_ok_and(|w| *w == fresh.opts.words) {
+                    *slot = Some(fresh);
+                }
+            }
+            Err(e) => eprintln!("[haas] 語のヒントを反映できませんでした: {e}"),
+        });
     }
 
     fn transcribe(&self, samples_16k: &[f32]) -> Result<String, String> {
         if samples_16k.len() < 1600 {
             return Ok(String::new());
         }
-        let wanted = self.current_opts();
         let mut guard = self
             .proc
             .lock()
             .map_err(|_| "Haas エンジンロック取得に失敗しました".to_string())?;
-        if guard.as_ref().is_some_and(|p| p.opts != wanted) {
-            *guard = None;
-        }
         if guard.is_none() {
-            *guard = Some(ResidentProcess::spawn(wanted)?);
+            *guard = Some(ResidentProcess::spawn(self.current_opts())?);
         }
         let proc_ref = guard
             .as_mut()
             .ok_or_else(|| "Haas 常駐プロセスが未準備です".to_string())?;
 
         let mut text = String::new();
+        let mut restart = false;
         for chunk in samples_16k.chunks(16_000 * MAX_FRAME_SECS) {
             match proc_ref.send_one(chunk) {
-                Ok(part) => text.push_str(&part),
+                Ok((part, stuck)) => {
+                    text.push_str(&part);
+                    restart |= stuck;
+                }
                 Err(e) => {
                     *guard = None;
                     return Err(e);
                 }
             }
+        }
+        if restart {
+            *guard = None;
         }
         Ok(text)
     }
@@ -629,6 +679,8 @@ impl SttEngine for HaasResidentEngine {
         samples_16k: &[f32],
         _ctx: &TranscribeContext,
     ) -> Result<String, String> {
+        // ctx のヒントは直前の会話の語を含み発話ごとに変わる。反映には作り直しが要るので使わず、
+        // `set_prompt_hints` で渡された語（辞書・コマンド・宛先）だけを使う。
         self.transcribe(samples_16k)
     }
 }
@@ -664,7 +716,7 @@ mod tests {
                 "--method",
                 "draft",
                 "--pause",
-                "0.3"
+                "0.25"
             ]
         );
         assert_eq!(args.iter().filter(|a| *a == "--word").count(), 3);

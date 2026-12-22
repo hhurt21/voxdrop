@@ -986,6 +986,7 @@
     $("chkTtsReadWithoutWinNotif").checked = tts.read_without_windows_notifications !== false;
     $("chkTtsSlangNormalize").checked = tts.slang_normalize !== false;
     $("chkTtsUseMecari").checked = !!tts.use_mecari;
+    $("chkTtsBackupVoice").checked = tts.backup_voice !== false;
     ttsMecariIdleUnloadSec = tts.mecari_idle_unload_sec != null ? tts.mecari_idle_unload_sec : 30;
     $("chkTtsReadSender").checked = tts.read_sender_name !== false;
     $("chkTtsPauseStt").checked = tts.pause_stt_while_speaking !== false;
@@ -1201,6 +1202,7 @@
         read_without_windows_notifications: $("chkTtsReadWithoutWinNotif").checked,
         slang_normalize: $("chkTtsSlangNormalize").checked,
         use_mecari: $("chkTtsUseMecari").checked,
+        backup_voice: $("chkTtsBackupVoice").checked,
         mecari_idle_unload_sec: ttsMecariIdleUnloadSec,
         read_sender_name: $("chkTtsReadSender").checked,
         template: $("ttsTemplate").value || "{sender}さんから。{message}",

@@ -3,6 +3,8 @@ pub mod downloader;
 pub mod ensemble;
 pub mod haas;
 pub mod http_asr;
+#[cfg(test)]
+mod latency_bench;
 pub mod llm_corrector;
 pub mod local;
 pub mod sherpa_ffi;

@@ -596,8 +596,9 @@ fn run_whisper_pass_with_tokens(
     temperature: f32,
 ) -> Result<crate::stt::TranscriptWithConfidence, String> {
     unsafe {
-        // Use beam_search on GPU for high Japanese accuracy; greedy on CPU
-        let strategy = if using_gpu { 1 } else { 0 };
+        // Use beam_search on GPU when beam_size > 1; greedy on CPU or beam_size <= 1 for lower latency
+        let use_beam = using_gpu && beam_size > 1;
+        let strategy = if use_beam { 1 } else { 0 };
         let wp_ptr = (guard.fns.full_default_params_by_ref)(strategy);
         if wp_ptr.is_null() {
             return Err("whisper_full_default_params_by_ref に失敗しました".into());
@@ -605,16 +606,23 @@ fn run_whisper_pass_with_tokens(
         let mut wparams = *wp_ptr;
         (guard.fns.free_params)(wp_ptr);
 
-        // Safe generous audio_ctx: 768 (15.36s capacity) for utterances <= 6s (~2-3x faster encoder),
-        // full 1500 (0) for longer speech or Kotoba-Whisper v2.0.
+        // 6 秒以下は audio_ctx を 1024 に縮めて速くする。長い発話と Kotoba-Whisper v2.0 は全長 (0)。
+        // latency_bench（合成音声 20 本）の文字誤り/平均: 512→31/895ms、768→21/846ms、
+        // 1024→9/1065ms、1500→8/1501ms。768 以下は短い発話で語の繰り返しや聞き違えが増える。
         let dur_sec = conditioned.len() as f32 / 16_000.0;
+        #[cfg(test)]
+        let forced_ctx = std::env::var("VOXDROP_AUDIO_CTX").ok().and_then(|v| v.parse::<c_int>().ok());
         wparams.audio_ctx = if guard.is_kotoba {
             0
         } else if dur_sec <= 6.0 {
-            768
+            1024
         } else {
             0
         };
+        #[cfg(test)]
+        if let Some(v) = forced_ctx {
+            wparams.audio_ctx = v;
+        }
         wparams.n_threads = guard.threads as c_int;
         wparams.translate = false;
         wparams.no_context = true;
@@ -646,8 +654,8 @@ fn run_whisper_pass_with_tokens(
             wparams.no_speech_thold = 0.85;
         }
         wparams.max_tokens = 0;
-        if using_gpu {
-            wparams.beam_search.beam_size = beam_size.clamp(1, 5);
+        if use_beam {
+            wparams.beam_search.beam_size = beam_size.clamp(2, 5);
             wparams.beam_search.patience = 1.0;
         } else {
             wparams.greedy.best_of = 1;

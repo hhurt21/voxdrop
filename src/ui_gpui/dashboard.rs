@@ -238,6 +238,8 @@ pub struct Dashboard {
     draft: Entity<TextareaState>,
     sim: Entity<InputState>,
     learn: HashMap<u64, LearnForm>,
+    seen_main_rev: u64,
+    seen_level_rev: u64,
     seen_config_rev: u64,
     seen_devices_rev: u64,
     seen_draft_rev: u64,
@@ -375,14 +377,24 @@ impl Dashboard {
         }));
 
         // ストアの変化（設定の読み込み・マイク一覧・下書き）を部品へ書き戻す
-        subs.push(cx.observe_in(&store, window, |this, _, window, cx| {
-            this.sync_from_store(window, cx);
-            if this.store.read(cx).last_targets.main {
+        subs.push(cx.observe_in(&store, window, |this, store, window, cx| {
+            let (main_rev, level_rev, active) = {
+                let s = store.read(cx);
+                (s.main_rev, s.level_rev, s.active_tab == Tab::Dashboard)
+            };
+            let main_dirty = main_rev != this.seen_main_rev;
+            let level_dirty = level_rev != this.seen_level_rev;
+            if main_dirty {
+                this.seen_main_rev = main_rev;
+                this.sync_from_store(window, cx);
+            }
+            if active && (main_dirty || level_dirty) {
+                this.seen_level_rev = level_rev;
                 cx.notify();
             }
         }));
 
-        Self {
+        let mut this = Self {
             store,
             device_select,
             target_select,
@@ -392,13 +404,19 @@ impl Dashboard {
             draft,
             sim,
             learn: HashMap::new(),
+            seen_main_rev: 0,
+            seen_level_rev: 0,
             seen_config_rev: 0,
             seen_devices_rev: 0,
             seen_draft_rev: 0,
             seen_targets_key: String::new(),
             syncing_draft: false,
             _subs: subs,
-        }
+        };
+        this.seen_main_rev = this.store.read(cx).main_rev;
+        this.seen_level_rev = this.store.read(cx).level_rev;
+        this.sync_from_store(window, cx);
+        this
     }
 
     fn slider_value(&self, id: SliderId, cx: &gpui_kit::App) -> f32 {
@@ -427,20 +445,14 @@ impl Dashboard {
 
     /// app.js の applyConfigToUi / AudioDevices / TranscriptUpdate のうち、部品の中身を書き換える部分
     fn sync_from_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        let config_rev = store.config_rev;
-        let devices_rev = store.devices_rev;
-        let draft_rev = store.draft_rev;
-        let cfg = store.config.clone();
-        let devices = store.devices.clone();
-        let selected_device = store.selected_device.clone();
-        let draft = store.draft.clone();
-        let targets = store.targets();
-        let active_target = store.active_target_id().unwrap_or_default();
+        let (config_rev, devices_rev, draft_rev) = {
+            let store = self.store.read(cx);
+            (store.config_rev, store.devices_rev, store.draft_rev)
+        };
 
         if config_rev != self.seen_config_rev {
             self.seen_config_rev = config_rev;
-            if let Some(cfg) = cfg.as_ref() {
+            if let Some(cfg) = self.store.read(cx).config.clone() {
                 self.set_slider(SliderId::VadThreshold, cfg.vad.threshold, window, cx);
                 let nc = &cfg.noise_cancel;
                 self.set_slider(SliderId::NcStrength, nc.strength, window, cx);
@@ -459,6 +471,10 @@ impl Dashboard {
 
         if devices_rev != self.seen_devices_rev {
             self.seen_devices_rev = devices_rev;
+            let (devices, selected_device) = {
+                let store = self.store.read(cx);
+                (store.devices.clone(), store.selected_device.clone())
+            };
             let mut items = vec![Opt::new("", "デフォルトマイク")];
             items.extend(devices.iter().map(|d| Opt::new(d.clone(), d.clone())));
             let list = opts_for(&self.device_select, items);
@@ -467,6 +483,11 @@ impl Dashboard {
                 s.set_selected_value(&selected_device, window, cx);
             });
         }
+
+        let (targets, active_target) = {
+            let store = self.store.read(cx);
+            (store.targets(), store.active_target_id().unwrap_or_default())
+        };
 
         // 宛先の select（app.js renderQuickTargets: フレンド / DM と サーバー / チャンネル の 2 グループ）
         let key = format!(
@@ -529,6 +550,7 @@ impl Dashboard {
 
         if draft_rev != self.seen_draft_rev {
             self.seen_draft_rev = draft_rev;
+            let draft = self.store.read(cx).draft.clone();
             let current = self.draft.read(cx).value().to_string();
             if current != draft {
                 self.syncing_draft = true;
@@ -585,7 +607,7 @@ impl Dashboard {
                                 move |_, _, cx| {
                                     s.update(cx, |s, cx| {
                                         s.update = None;
-                                        cx.notify();
+                                        s.notify_main(cx);
                                     })
                                 },
                             )),
@@ -648,7 +670,7 @@ impl Dashboard {
                                 move |_, _, cx| {
                                     s2.update(cx, |s, cx| {
                                         s.url_detect = None;
-                                        cx.notify();
+                                        s.notify_main(cx);
                                     })
                                 },
                             )),
@@ -772,7 +794,7 @@ impl Dashboard {
                         c.input_mode = m;
                     }
                     s.send(ClientCommand::SetInputMode { mode: m });
-                    cx.notify();
+                    s.notify_main(cx);
                 });
             },
         );
@@ -1416,7 +1438,7 @@ impl Dashboard {
                         move |_, _, cx| {
                             s_clear.update(cx, |s, cx| {
                                 s.history.clear();
-                                cx.notify();
+                                s.notify_main(cx);
                             })
                         },
                     )),

@@ -4,6 +4,7 @@ pub mod japanese_fix;
 pub mod ngram;
 pub mod phonetic;
 pub mod reading_completion;
+pub mod repetition;
 
 use crate::config::{
     DiscordTargetsConfig, EmojiAlias, SnippetMacro, TextFilterConfig, VoiceCommandsConfig,
@@ -67,7 +68,7 @@ pub fn process_transcript_full_v18(
     reading_completer: Option<&dyn phonetic::ReadingCompleter>,
 ) -> ProcessedUtterance {
     let mut base = if stutter_cleanup {
-        filter::cleanup_stutter(raw)
+        filter::cleanup_stutter(&repetition::join_scattered_kana(raw))
     } else {
         raw.trim().to_string()
     };

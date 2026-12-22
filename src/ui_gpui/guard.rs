@@ -6,7 +6,7 @@ use super::commands::{field, form_grid};
 use super::dashboard::{input_select, new_opt_select, Opt, OptSelect};
 use super::dm_tts::parse_int_js;
 use super::fields::{gen_id, join_csv, plain_input, set_text, split_csv, text_of, ConfigField};
-use super::store::{target_display_name, AppStore, ToastLevel};
+use super::store::{target_display_name, AppStore, Tab, ToastLevel};
 use super::theme as t;
 use super::widgets::{self, input, rich_text, BtnKind, Seg};
 use crate::config::{AppConfig, DictionaryEntry, GameProfile, SendMethod, SpeechStyle};
@@ -156,6 +156,7 @@ pub struct GuardTab {
     gp_y: Entity<InputState>,
     gp_opacity: Entity<InputState>,
     gp_dict: Entity<TextareaState>,
+    seen_main_rev: u64,
     seen_config_rev: u64,
     _subs: Vec<Subscription>,
 }
@@ -248,13 +249,22 @@ impl GuardTab {
 
         subs.push(
             cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
+                let (main_rev, active) = {
+                    let s = store.read(cx);
+                    (s.main_rev, s.active_tab == Tab::Guard)
+                };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 this.sync(window, cx);
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
         );
 
+        let seen_main_rev = store.read(cx).main_rev;
         let mut this = Self {
             store,
             send_method,
@@ -273,6 +283,7 @@ impl GuardTab {
             gp_y: plain_input("任意", window, cx),
             gp_opacity: plain_input("任意", window, cx),
             gp_dict,
+            seen_main_rev,
             seen_config_rev: 0,
             _subs: subs,
         };
@@ -281,14 +292,13 @@ impl GuardTab {
     }
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (rev, cfg) = {
-            let s = self.store.read(cx);
-            (s.config_rev, s.config.clone())
-        };
-        let Some(cfg) = cfg else { return };
+        let rev = self.store.read(cx).config_rev;
         if rev == self.seen_config_rev {
             return;
         }
+        let Some(cfg) = self.store.read(cx).config.clone() else {
+            return;
+        };
         self.seen_config_rev = rev;
         self.allowed.sync(&cfg, window, cx);
         self.clipboard_delay.sync(&cfg, window, cx);

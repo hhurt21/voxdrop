@@ -1,0 +1,16 @@
+[package]
+name = "chibi-yomi"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/simulacra-inc/chibi-runtime"
+publish = false
+
+[dependencies]
+chibi-core = { path = "../core" }
+
+[lints.rust]
+unused = "allow"
+
+[lints.clippy]
+all = "allow"

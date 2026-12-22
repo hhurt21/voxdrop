@@ -5,7 +5,7 @@
 //! renderStatsSummary と各イベントの処理と同じ。
 
 use super::dashboard::{input_select, new_opt_select, opts_for, Opt, OptSelect};
-use super::store::{AppStore, Bench3View, DialogAction, ResultBox, ToastLevel, TunerView};
+use super::store::{AppStore, Bench3View, DialogAction, ResultBox, Tab, ToastLevel, TunerView};
 use super::theme as t;
 use super::widgets::{self, pill, BtnKind, PillKind};
 use crate::ipc::ClientCommand;
@@ -36,6 +36,7 @@ pub struct DiagnosticsTab {
     ab_model_labels: Vec<String>,
     /// 発話診断カードごとの「誤認識を学習」の入力欄（一覧を描き直すと作り直す）
     learn: HashMap<u64, LearnForm>,
+    seen_main_rev: u64,
     seen_models_rev: u64,
     seen_diag_rev: u64,
     _subs: Vec<Subscription>,
@@ -60,18 +61,28 @@ impl DiagnosticsTab {
         ab_model.update(cx, |s, cx| s.set_selected_value(&String::new(), window, cx));
         subs.push(
             cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
+                let (main_rev, active) = {
+                    let s = store.read(cx);
+                    (s.main_rev, s.active_tab == Tab::Diagnostics)
+                };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 this.sync(window, cx);
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
         );
+        let seen_main_rev = store.read(cx).main_rev;
         let mut this = Self {
             store,
             ab_engine,
             ab_model,
             ab_model_labels: vec!["自動".into()],
             learn: HashMap::new(),
+            seen_main_rev,
             seen_models_rev: 0,
             seen_diag_rev: 0,
             _subs: subs,
@@ -176,7 +187,7 @@ impl DiagnosticsTab {
                 engine,
                 model_file,
             });
-            cx.notify();
+            s.notify_main(cx);
         });
     }
 
@@ -477,7 +488,7 @@ impl DiagnosticsTab {
                                     s1.update(cx, |s, cx| {
                                         s.bench_result = Some(ResultBox::info("ベンチマーク一括テストを実行中..."));
                                         s.send(ClientCommand::RunBenchmarkSuite);
-                                        cx.notify();
+                                        s.notify_main(cx);
                                     })
                                 },
                             ))
@@ -492,7 +503,7 @@ impl DiagnosticsTab {
                                             "Stage 1 (生STT) → Stage 2 (非LLM) → Stage 3 (ローカルLLM) を計測中...".into(),
                                         ));
                                         s.send(ClientCommand::RunThreeStageBenchmark);
-                                        cx.notify();
+                                        s.notify_main(cx);
                                     })
                                 },
                             ))
@@ -505,7 +516,7 @@ impl DiagnosticsTab {
                                     s3.update(cx, |s, cx| {
                                         s.tuner = Some(TunerView::Running("最適パラメータを探索中...".into()));
                                         s.send(ClientCommand::RunAutoTuner);
-                                        cx.notify();
+                                        s.notify_main(cx);
                                     })
                                 },
                             )),

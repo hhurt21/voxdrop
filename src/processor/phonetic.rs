@@ -738,6 +738,14 @@ pub fn fuzzy_replace_segment(haystack: &str, target: &str, replacement: &str) ->
     best.map(|(_, s, e)| format!("{}{}{}", &haystack[..s], replacement, &haystack[e..]))
 }
 
+/// 聞き違いとしてありえる組か。読みが似ていないものは、言い直しではなく別のことを言っただけ。
+/// そういう組を覚えると、関係のない言葉が全部同じ言葉に置き換わってしまう。
+pub fn is_plausible_habit(from: &str, to: &str) -> bool {
+    to_normalized_mora(from).chars().count() >= 3
+        && to_normalized_mora(to).chars().count() >= 2
+        && phonetic_similarity(from, to) >= 0.5
+}
+
 /// Extracts a recurring misrecognition -> correction pair when a cancelled utterance
 /// is re-spoken immediately (within 10 seconds) with a similar overall sentence (#5).
 pub fn extract_respeak_habit_pair(cancelled: &str, redone: &str) -> Option<DictionaryEntry> {
@@ -772,8 +780,7 @@ pub fn extract_respeak_habit_pair(cancelled: &str, redone: &str) -> Option<Dicti
     {
         return None;
     }
-    let has_context = pref >= 2 || suf >= 2 || (pref >= 1 && suf >= 1);
-    if has_context || phonetic_similarity(om, nm) >= 0.45 {
+    if is_plausible_habit(om, nm) {
         Some(DictionaryEntry {
             from: om.to_string(),
             to: nm.to_string(),
@@ -1084,5 +1091,8 @@ mod tests {
         assert_eq!(pair.to, "ヴァンダル");
 
         assert!(extract_respeak_habit_pair("おはよう", "ぜんぜんちがうぶんしょう").is_none());
+        // 前後が同じでも、読みが違う言葉は覚えない
+        assert!(extract_respeak_habit_pair("明日です", "リンパです").is_none());
+        assert!(extract_respeak_habit_pair("今日は家にいます", "今日はリンパにいます").is_none());
     }
 }

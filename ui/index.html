@@ -595,6 +595,10 @@
                 <input type="checkbox" id="chkTtsUseMecari" />
                 <span>Mecari で読みとアクセントを予測してから読み上げる（試験的・うまくいかない文は通常の読み上げに戻ります）</span>
               </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="chkTtsBackupVoice" />
+                <span>VOICEVOX が使えないときは、内蔵の予備の声で読み上げる（初回だけ声のデータ 約 10MB を取得します）</span>
+              </label>
             </div>
             <div class="row gap-sm" style="margin-top: 8px; align-items: center">
               <span class="pill" id="mecariStatusBadge">Mecari: 確認中</span>

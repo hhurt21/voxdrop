@@ -1,0 +1,11 @@
+[package]
+name = "tsubu-speech"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+chibi-core = { path = "../../vendor/chibi/core" }
+chibi-tts = { path = "../../vendor/chibi/tts" }
+chibi-yomi = { path = "../../vendor/chibi/yomi" }

@@ -1,4 +1,5 @@
 pub mod aquestalk;
+pub mod chibi;
 pub mod launcher;
 pub mod mecari;
 pub mod mecari_install;

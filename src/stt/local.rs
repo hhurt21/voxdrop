@@ -262,6 +262,8 @@ pub fn find_llm_model_path(
             }
         }
     }
+    // 指定が無いときは、聞き違い直しの試験で一番よかった sarashina を優先する
+    let mut other = None;
     for d in &dirs {
         if let Ok(entries) = fs::read_dir(d) {
             for e in entries.flatten() {
@@ -273,14 +275,17 @@ pub fn find_llm_model_path(
                             && !lower.contains("asr")
                             && !lower.contains("haas")
                         {
-                            return Some(p);
+                            if lower.contains("sarashina") {
+                                return Some(p);
+                            }
+                            other.get_or_insert(p);
                         }
                     }
                 }
             }
         }
     }
-    None
+    other
 }
 
 pub fn discover_llama_server_exe(cfg: &SttConfig, runtime_dir: Option<&Path>) -> Option<PathBuf> {

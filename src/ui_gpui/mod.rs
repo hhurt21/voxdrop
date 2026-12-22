@@ -222,9 +222,10 @@ impl Shell {
                     cx.new(|cx| main_window::MainWindow::new(main_store, window, cx))
                 });
                 let handle_host = host.clone();
-                cx.spawn(async move |_| {
+                cx.spawn(async move |cx| {
                     if let Ok((handle, _view)) = main_task.await {
                         *handle_host.main_handle.borrow_mut() = Some(handle);
+                        handle_host.flush(cx);
                     }
                 })
                 .detach();
@@ -286,10 +287,27 @@ impl Shell {
                 })
                 .detach();
 
-                // --- 画面への BackendEvent を AppStore へ
+                // --- 画面への BackendEvent を AppStore へ（溜まった分はまとめて適用し、連続 AudioLevel は最新だけ残す）
                 cx.spawn(async move |cx| {
-                    while let Ok((targets, event)) = ui_rx.recv().await {
-                        let _ = store.update(cx, |store, cx| store.apply(targets, event, cx));
+                    while let Ok(first) = ui_rx.recv().await {
+                        let mut batch = vec![first];
+                        while let Ok(ev) = ui_rx.try_recv() {
+                            if matches!(ev.1, BackendEvent::AudioLevel { .. })
+                                && matches!(
+                                    batch.last().map(|(_, e)| e),
+                                    Some(BackendEvent::AudioLevel { .. })
+                                )
+                            {
+                                *batch.last_mut().unwrap() = ev;
+                            } else {
+                                batch.push(ev);
+                            }
+                        }
+                        let _ = store.update(cx, |store, cx| {
+                            for (targets, event) in batch {
+                                store.apply(targets, event, cx);
+                            }
+                        });
                     }
                 })
                 .detach();

@@ -7,7 +7,7 @@ use super::commands::{field, form_grid};
 use super::dashboard::{input_select, new_opt_select, opts_for, Opt, OptSelect};
 use super::dm_tts::parse_int_js;
 use super::fields::{plain_input, set_text, text_of, ConfigField};
-use super::store::{AppStore, ResultBox, ToastLevel};
+use super::store::{AppStore, ResultBox, Tab, ToastLevel};
 use super::theme as t;
 use super::widgets::{self, input, pill, BtnKind, PillKind};
 use crate::config::{AppConfig, SpeechStyle};
@@ -70,6 +70,7 @@ pub struct LocalLlmTab {
     args: ConfigField,
     api_key: ConfigField,
     test_input: Entity<InputState>,
+    seen_main_rev: u64,
     seen_config_rev: u64,
     seen_fields_rev: u64,
     seen_models_rev: u64,
@@ -193,8 +194,16 @@ impl LocalLlmTab {
 
         subs.push(
             cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
+                let (main_rev, active) = {
+                    let s = store.read(cx);
+                    (s.main_rev, s.active_tab == Tab::LocalLlm)
+                };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 this.sync(window, cx);
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
@@ -211,32 +220,41 @@ impl LocalLlmTab {
             args,
             api_key,
             test_input,
+            seen_main_rev: 0,
             seen_config_rev: 0,
             seen_fields_rev: 0,
             seen_models_rev: 0,
             _subs: subs,
         };
+        this.seen_main_rev = this.store.read(cx).main_rev;
         this.sync(window, cx);
         this
     }
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (rev, frev, mrev, cfg, models) = {
+        let (rev, frev, mrev) = {
             let s = self.store.read(cx);
-            (
-                s.config_rev,
-                s.fields_rev,
-                s.stt_models_rev,
-                s.config.clone(),
-                s.stt_models.clone(),
-            )
+            (s.config_rev, s.fields_rev, s.stt_models_rev)
         };
         if mrev != self.seen_models_rev {
             self.seen_models_rev = mrev;
+            let (models, cfg_llm_model) = {
+                let s = self.store.read(cx);
+                (
+                    s.stt_models.clone(),
+                    s.config
+                        .as_ref()
+                        .map(|c| c.stt.accuracy.llm.model_file.clone())
+                        .filter(|v| !v.is_empty()),
+                )
+            };
             // app.js SttModels: 導入済み GGUF の一覧を作り直し、選択中のモデルを選ぶ
+            // ConfigLoaded が先に届いて select に項目が無かった場合も model_file を復元する
             let prev = models
                 .selected_llm_model
                 .clone()
+                .filter(|v| !v.is_empty())
+                .or(cfg_llm_model)
                 .unwrap_or_else(|| selected(&self.model_file, cx));
             let mut items = vec![Opt::new("", AUTO_GGUF)];
             items.extend(
@@ -256,10 +274,12 @@ impl LocalLlmTab {
                 s.set_selected_value(&keep, window, cx);
             });
         }
-        let Some(cfg) = cfg else { return };
         if rev == self.seen_config_rev && frev == self.seen_fields_rev {
             return;
         }
+        let Some(cfg) = self.store.read(cx).config.clone() else {
+            return;
+        };
         let config_changed = rev != self.seen_config_rev;
         self.seen_config_rev = rev;
         self.seen_fields_rev = frev;
@@ -394,7 +414,7 @@ impl LocalLlmTab {
             s.save_now();
             s.llm_sample = Some(ResultBox::info("ローカルLLMで補正中..."));
             s.send(ClientCommand::TestLlmSample { text });
-            cx.notify();
+            s.notify_main(cx);
         });
     }
 

@@ -171,6 +171,7 @@ pub struct SettingsTab {
     active_cat: &'static str,
     repair: HashMap<String, RepairForm>,
     expanded: HashSet<String>,
+    seen_main_rev: u64,
     seen_config_rev: u64,
     seen_fields_rev: u64,
     seen_models_rev: u64,
@@ -470,8 +471,16 @@ impl SettingsTab {
 
         subs.push(
             cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
+                let (main_rev, active) = {
+                    let s = store.read(cx);
+                    (s.main_rev, s.active_tab == Tab::Settings)
+                };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 this.sync(window, cx);
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
@@ -511,12 +520,14 @@ impl SettingsTab {
             active_cat: "all",
             repair: HashMap::new(),
             expanded: HashSet::new(),
+            seen_main_rev: 0,
             seen_config_rev: 0,
             seen_fields_rev: 0,
             seen_models_rev: 0,
             seen_catalog_rev: 0,
             _subs: subs,
         };
+        this.seen_main_rev = this.store.read(cx).main_rev;
         this.sync(window, cx);
         this
     }
@@ -549,23 +560,29 @@ impl SettingsTab {
     }
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (rev, frev, mrev, crev, cfg, models) = {
+        let (rev, frev, mrev, crev) = {
             let s = self.store.read(cx);
-            (
-                s.config_rev,
-                s.fields_rev,
-                s.stt_models_rev,
-                s.catalog_rev,
-                s.config.clone(),
-                s.stt_models.clone(),
-            )
+            (s.config_rev, s.fields_rev, s.stt_models_rev, s.catalog_rev)
         };
         if mrev != self.seen_models_rev {
             self.seen_models_rev = mrev;
+            let (models, cfg_model_file) = {
+                let s = self.store.read(cx);
+                (
+                    s.stt_models.clone(),
+                    s.config
+                        .as_ref()
+                        .map(|c| c.stt.model_file.clone())
+                        .filter(|v| !v.is_empty()),
+                )
+            };
             // app.js SttModels: Whisper モデルの一覧を作り直し、選択中のモデルを選ぶ
+            // ConfigLoaded が先に届いて select に項目が無かった場合も cfg.stt.model_file を復元する
             let prev = models
                 .selected
                 .clone()
+                .filter(|v| !v.is_empty())
+                .or(cfg_model_file)
                 .unwrap_or_else(|| selected(&self.stt_model, cx));
             let mut items = vec![Opt::new("", AUTO_WHISPER)];
             items.extend(models.models.iter().map(|m| Opt::new(m.clone(), m.clone())));
@@ -584,10 +601,12 @@ impl SettingsTab {
             self.seen_catalog_rev = crev;
             self.reset_repair_forms(window, cx);
         }
-        let Some(cfg) = cfg else { return };
         if rev == self.seen_config_rev && frev == self.seen_fields_rev {
             return;
         }
+        let Some(cfg) = self.store.read(cx).config.clone() else {
+            return;
+        };
         let config_changed = rev != self.seen_config_rev;
         self.seen_config_rev = rev;
         self.seen_fields_rev = frev;
@@ -1369,7 +1388,7 @@ impl SettingsTab {
                                         "15秒滑舌診断を開始します。お好きな文章を普段のスピードで話してください...".into(),
                                     ));
                                     s.send(ClientCommand::StartCalibrationWizard);
-                                    cx.notify();
+                                    s.notify_main(cx);
                                 })
                             })),
                     ),
@@ -2074,7 +2093,7 @@ impl SettingsTab {
                                     model_id,
                                     test_url: (!test.is_empty()).then_some(test),
                                 });
-                                cx.notify();
+                                s.notify_main(cx);
                             })
                         },
                     ))

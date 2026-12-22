@@ -2,7 +2,7 @@
 //! ①画面スキャン（UI Automation）②声で操作するリモコン（24 ボタン）③公式 Bot 連携。
 
 use super::fields::{gen_id, text_of, ConfigField};
-use super::store::{AppStore, ToastLevel};
+use super::store::{AppStore, Tab, ToastLevel};
 use super::theme as t;
 use super::widgets::{self, input, BtnKind};
 use crate::config::{DiscordTarget, DiscordTargetKind};
@@ -135,6 +135,7 @@ pub struct DiscordLinkTab {
     store: Entity<AppStore>,
     delay: Entity<InputState>,
     bot_token: ConfigField,
+    seen_main_rev: u64,
     seen_config_rev: u64,
     seen_fields_rev: u64,
     _subs: Vec<Subscription>,
@@ -156,16 +157,26 @@ impl DiscordLinkTab {
         let delay = cx.new(|cx| InputState::new(window, cx).default_value("2"));
         subs.push(
             cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
+                let (main_rev, active) = {
+                    let s = store.read(cx);
+                    (s.main_rev, s.active_tab == Tab::DiscordLink)
+                };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 this.sync(window, cx);
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
         );
+        let seen_main_rev = store.read(cx).main_rev;
         let mut this = Self {
             store,
             delay,
             bot_token,
+            seen_main_rev,
             seen_config_rev: 0,
             seen_fields_rev: 0,
             _subs: subs,
@@ -175,14 +186,14 @@ impl DiscordLinkTab {
     }
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (rev, frev, cfg) = {
+        let (rev, frev) = {
             let s = self.store.read(cx);
-            (s.config_rev, s.fields_rev, s.config.clone())
+            (s.config_rev, s.fields_rev)
         };
         if rev != self.seen_config_rev || frev != self.seen_fields_rev {
             self.seen_config_rev = rev;
             self.seen_fields_rev = frev;
-            if let Some(cfg) = cfg {
+            if let Some(cfg) = self.store.read(cx).config.clone() {
                 self.bot_token.sync(&cfg, window, cx);
             }
         }

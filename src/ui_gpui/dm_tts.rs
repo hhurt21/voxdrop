@@ -8,7 +8,7 @@ use super::dashboard::{
     input_select, label_value, new_opt_select, opts_for, range, Opt, OptSelect,
 };
 use super::fields::{join_csv, split_csv, text_of, ConfigField};
-use super::store::AppStore;
+use super::store::{AppStore, Tab};
 use super::theme as t;
 use super::widgets::{self, input, pill, BtnKind, PillKind};
 use crate::config::AppConfig;
@@ -54,6 +54,7 @@ pub struct DmTtsTab {
     sliders: Vec<(Scale, Entity<SliderState>)>,
     /// 時間帯の入力欄を最後に保存したときの中身（change イベントは中身が変わったときだけ）
     schedule_saved: String,
+    seen_main_rev: u64,
     seen_config_rev: u64,
     seen_fields_rev: u64,
     seen_speakers_rev: u64,
@@ -416,13 +417,22 @@ impl DmTtsTab {
 
         subs.push(
             cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
+                let (main_rev, active) = {
+                    let s = store.read(cx);
+                    (s.main_rev, s.active_tab == Tab::DmTts)
+                };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 this.sync(window, cx);
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
         );
 
+        let seen_main_rev = store.read(cx).main_rev;
         let mut this = Self {
             store,
             fields,
@@ -433,6 +443,7 @@ impl DmTtsTab {
             speaker,
             sliders,
             schedule_saved: String::new(),
+            seen_main_rev,
             seen_config_rev: 0,
             seen_fields_rev: 0,
             seen_speakers_rev: 0,
@@ -457,19 +468,29 @@ impl DmTtsTab {
 
     /// app.js applyConfigToUi（discord_tts 部分）と VoicevoxSpeakersResult
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (rev, frev, srev, cfg, speakers) = {
+        let (rev, frev, srev) = {
+            let s = self.store.read(cx);
+            (s.config_rev, s.fields_rev, s.speakers_rev)
+        };
+        let config_changed = rev != self.seen_config_rev;
+        let fields_changed = frev != self.seen_fields_rev;
+        let speakers_changed = srev != self.seen_speakers_rev;
+        if !config_changed && !fields_changed && !speakers_changed {
+            return;
+        }
+        let (cfg, speakers) = {
             let s = self.store.read(cx);
             (
-                s.config_rev,
-                s.fields_rev,
-                s.speakers_rev,
                 s.config.clone(),
-                s.voicevox_speakers.clone(),
+                if config_changed || speakers_changed {
+                    s.voicevox_speakers.clone()
+                } else {
+                    Vec::new()
+                },
             )
         };
         let Some(cfg) = cfg else { return };
-        let config_changed = rev != self.seen_config_rev;
-        if config_changed || frev != self.seen_fields_rev {
+        if config_changed || fields_changed {
             self.seen_config_rev = rev;
             self.seen_fields_rev = frev;
             for f in &self.fields {
@@ -749,6 +770,14 @@ impl DmTtsTab {
                         false,
                         |c, v| c.discord_tts.use_mecari = v,
                         Some(ClientCommand::MecariGetStatus),
+                    ))
+                    .child(self.check(
+                        "chkTtsBackupVoice",
+                        "VOICEVOX が使えないときは、内蔵の予備の声で読み上げる（初回だけ声のデータ 約 10MB を取得します）",
+                        tts.backup_voice,
+                        false,
+                        |c, v| c.discord_tts.backup_voice = v,
+                        None,
                     )),
             )
             .child(
@@ -764,7 +793,7 @@ impl DmTtsTab {
                                 s_install.update(cx, |s, cx| {
                                     s.mecari_progress = Some(("ダウンロードを始めています...".into(), 0));
                                     s.send(ClientCommand::MecariInstall);
-                                    cx.notify();
+                                    s.notify_main(cx);
                                 })
                             },
                         ))
@@ -779,7 +808,7 @@ impl DmTtsTab {
                                 s.save_now();
                                 s.mecari_preview = "読みを予測しています...".into();
                                 s.send(ClientCommand::MecariPreview { text });
-                                cx.notify();
+                                s.notify_main(cx);
                             })
                         },
                     )),
@@ -941,7 +970,7 @@ impl DmTtsTab {
                         move |_, _, cx| {
                             s_clear.update(cx, |s, cx| {
                                 s.toast_debug.clear();
-                                cx.notify();
+                                s.notify_main(cx);
                             })
                         },
                     )),

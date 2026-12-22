@@ -37,6 +37,19 @@ struct QueueInner {
     shutdown: bool,
 }
 
+/// VOICEVOX の起動に失敗したあと、次に起動を試すまで待つ時間。
+/// 起動待ちは最長 45 秒なので、メッセージのたびに待たせず予備の声ですぐ読む。
+const RELAUNCH_WAIT: Duration = Duration::from_secs(120);
+
+/// 予備の声で合成する。声のデータが無ければ先に取得する。
+fn backup_wav(text: &str, cfg: &DiscordTtsConfig) -> Result<Vec<u8>, String> {
+    let dir = crate::tts::chibi::default_dir();
+    if !crate::tts::chibi::is_installed(&dir) {
+        crate::tts::chibi::install(&dir)?;
+    }
+    crate::tts::chibi::synthesize(&dir, text, cfg.voicevox.speed_scale, cfg.voicevox.volume_scale)
+}
+
 /// Manages FIFO synthesis & playback on a dedicated background worker thread.
 pub struct TtsQueueController {
     shared: Arc<(Mutex<QueueInner>, Condvar)>,
@@ -102,6 +115,7 @@ impl TtsQueueController {
             let _reset_on_exit = PlayingResetGuard;
 
             let engine = VoicevoxClient::new();
+            let mut launch_failed_at: Option<Instant> = None;
             let mut audio_out: Option<(OutputStream, rodio::OutputStreamHandle)> = None;
 
             loop {
@@ -150,10 +164,18 @@ impl TtsQueueController {
                 };
 
                 // Synthesize via VOICEVOX Engine (fast TCP/health check & auto-launch if not yet running)
+                // 予備の声で読むときは、その理由を入れる
+                let mut backup_note: Option<String> = None;
                 let wav_bytes = match synth(&engine) {
-                    Ok(bytes) => bytes,
+                    Ok(bytes) => {
+                        launch_failed_at = None;
+                        bytes
+                    }
                     Err(first_err) => {
-                        let retried = if cfg.voicevox.auto_launch {
+                        let launch_later = cfg.backup_voice
+                            && !job.is_manual_test
+                            && launch_failed_at.is_some_and(|t| t.elapsed() < RELAUNCH_WAIT);
+                        let retried = if cfg.voicevox.auto_launch && !launch_later {
                             status_cb(TtsStatusUpdate {
                                 connected: false,
                                 speaking: false,
@@ -166,13 +188,28 @@ impl TtsQueueController {
                                 &cfg.voicevox.exe_path,
                             ) {
                                 Ok(_) => synth(&engine),
-                                Err(launch_err) => Err(launch_err),
+                                Err(launch_err) => {
+                                    launch_failed_at = Some(Instant::now());
+                                    Err(launch_err)
+                                }
                             }
                         } else {
                             Err(first_err)
                         };
 
-                        match retried {
+                        let spoken = retried.or_else(|err| {
+                            if !cfg.backup_voice || stop_bg.load(Ordering::SeqCst) {
+                                return Err(err);
+                            }
+                            match backup_wav(&job.text, &cfg) {
+                                Ok(bytes) => {
+                                    backup_note = Some(format!("予備の声で読み上げています（{err}）"));
+                                    Ok(bytes)
+                                }
+                                Err(backup_err) => Err(format!("{err} / {backup_err}")),
+                            }
+                        });
+                        match spoken {
                             Ok(bytes) => bytes,
                             Err(err) => {
                                 set_tts_playing(false);
@@ -215,12 +252,13 @@ impl TtsQueueController {
                     }
                 }
 
+                // 読み上げ自体はできているので、テストのときも失敗としては知らせない
                 status_cb(TtsStatusUpdate {
-                    connected: true,
+                    connected: backup_note.is_none(),
                     speaking: true,
                     queued: remaining_after_pop,
-                    last_error: None,
-                    is_manual_test: job.is_manual_test,
+                    last_error: backup_note.clone(),
+                    is_manual_test: job.is_manual_test && backup_note.is_none(),
                 });
 
                 if cfg.pause_stt_while_speaking {
@@ -264,10 +302,10 @@ impl TtsQueueController {
 
                 let queued_now = shared_bg.0.lock().map(|g| g.jobs.len()).unwrap_or(0);
                 status_cb(TtsStatusUpdate {
-                    connected: true,
+                    connected: backup_note.is_none(),
                     speaking: false,
                     queued: queued_now,
-                    last_error: None,
+                    last_error: backup_note,
                     is_manual_test: false,
                 });
             }
@@ -371,6 +409,31 @@ mod tests {
             queue.pop_front();
         }
         queue.push_back(item);
+    }
+
+    /// VOICEVOX が居ないとき、予備の声で最後まで読み上げるか（音量 0。声のデータが無ければ取得する）。
+    #[test]
+    #[ignore]
+    fn live_backup_voice_speaks_when_voicevox_is_down() {
+        let mut cfg = DiscordTtsConfig::default();
+        cfg.voicevox.base_url = "http://127.0.0.1:18098".into();
+        cfg.voicevox.auto_launch = false;
+        cfg.voicevox.volume_scale = 0.0;
+        for backup in [true, false] {
+            cfg.backup_voice = backup;
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tx = Mutex::new(tx);
+            let queue = TtsQueueController::spawn(cfg.clone(), move |s| {
+                let _ = tx.lock().unwrap().send(s);
+            });
+            queue.enqueue("はい".into(), false);
+            let first = rx.recv_timeout(Duration::from_secs(90)).expect("status");
+            println!("backup={backup}: {first:?}");
+            assert_eq!(first.speaking, backup);
+            assert!(!first.connected);
+            assert_eq!(first.last_error.unwrap().contains("予備の声で"), backup);
+            queue.shutdown();
+        }
     }
 
     #[test]

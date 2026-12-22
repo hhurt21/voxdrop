@@ -41,6 +41,7 @@ pub struct VadSegmenter {
     noise_floor: f32,
     noise_initialized: bool,
     speech_peak_rms: f32,
+    room: RoomLevel,
     max_neural_prob: f32,
     silero_seen: bool,
     last_preview_samples: usize,
@@ -48,6 +49,53 @@ pub struct VadSegmenter {
     calibrating: bool,
     calib_samples_left: usize,
     calib_rms_values: Vec<f32>,
+}
+
+/// これより短い発話は、短い返事・命令とみなして早めに切る。
+const SHORT_SPEECH_MS: u64 = 1_200;
+/// ずっと鳴っている音がこれより大きい部屋（扇風機・換気扇など）でだけ [`RoomLevel`] を使う。
+const STEADY_ROOM_NOISE: f32 = 0.006;
+
+/// 部屋でずっと鳴っている音の大きさ。
+///
+/// 雑音除去をする前の音の、直近 8 秒でいちばん静かだった所を使う。声には必ず切れ目があるので、
+/// 話している最中でも、マイクを開いたときから扇風機が鳴っていても覚えられる。
+#[derive(Default)]
+struct RoomLevel {
+    /// 0.17 秒ほどでならした音量
+    recent: f32,
+    /// 2 秒ごとのいちばん静かな所。新しいものが後ろ
+    quietest: VecDeque<f32>,
+    block: usize,
+    heard: usize,
+}
+
+impl RoomLevel {
+    fn push(&mut self, raw: &[f32]) {
+        if raw.is_empty() {
+            return;
+        }
+        let rms = compute_rms(raw);
+        let blend = 1.0 - (-(raw.len() as f32) / (TARGET_SAMPLE_RATE as f32 * 0.17)).exp();
+        self.recent = if self.heard == 0 { rms } else { self.recent + (rms - self.recent) * blend };
+        self.heard = self.heard.saturating_add(raw.len());
+        self.block += raw.len();
+        if self.quietest.is_empty() || self.block >= ms_to_samples(2_000) {
+            self.block = 0;
+            self.quietest.push_back(self.recent);
+            if self.quietest.len() > 5 {
+                self.quietest.pop_front();
+            }
+        } else if let Some(q) = self.quietest.back_mut() {
+            *q = q.min(self.recent);
+        }
+    }
+
+    /// ずっと鳴っている音の大きさ。静かな部屋と、聞き始めてすぐのうちは None。
+    fn steady(&self) -> Option<f32> {
+        let level = self.quietest.iter().copied().fold(f32::INFINITY, f32::min);
+        (self.heard >= ms_to_samples(2_500) && level.is_finite() && level > STEADY_ROOM_NOISE).then_some(level)
+    }
 }
 
 impl VadSegmenter {
@@ -63,6 +111,7 @@ impl VadSegmenter {
             noise_floor: 0.004,
             noise_initialized: false,
             speech_peak_rms: 0.0,
+            room: RoomLevel::default(),
             max_neural_prob: 0.0,
             silero_seen: false,
             last_preview_samples: 0,
@@ -163,6 +212,9 @@ impl VadSegmenter {
             vad_samples
         };
 
+        self.room.push(stt_chunk);
+        let steady = self.room.steady();
+
         // Explicit 2-second noise calibration mode
         if self.calibrating {
             self.calib_rms_values.push(rms);
@@ -225,7 +277,9 @@ impl VadSegmenter {
             && rms >= (self.noise_floor * 1.35 + 0.0025).max(start_th * 0.55);
 
         if !self.in_speech {
-            if silero_start || strong_energy || neural_assist {
+            // ずっと鳴っている音のままなら、声らしく聞こえても話し始めではない
+            let only_room = steady.is_some_and(|s| self.room.recent < s * 1.15 && compute_rms(stt_chunk) < s * 1.5);
+            if !only_room && (silero_start || strong_energy || neural_assist) {
                 self.in_speech = true;
                 self.utterance.clear();
                 self.utterance.extend(self.pre_roll.iter().copied());
@@ -262,28 +316,52 @@ impl VadSegmenter {
             // Gentle peak-drop detector (0.05x peak) + Silero neural keep so conversational
             // loudness variation and quiet trailing morae stay intact.
             let dynamic_drop_th = keep_th.max(self.speech_peak_rms * 0.05);
-            let energy_active = rms >= dynamic_drop_th;
-            let neural_still_talking =
-                rnnoise_active && neural_vad_prob >= 0.28 && rms >= keep_th * 0.70;
-            let silero_keep = silero_speech == Some(true);
+            // 話し終わったあとの息・物音・ゲームの音で発話を延ばさない。
+            // Silero は物音も声と判定し続けることがあるので、RNNoise が声ではないと言い、
+            // 音量も声の半分より小さいときは、Silero の判定によらず静かになったとみなす。
+            let quieter_than_voice = rms < self.speech_peak_rms * 0.5;
+            let only_noise = rnnoise_active && neural_vad_prob < 0.15 && quieter_than_voice;
+            // 扇風機などがずっと鳴っている部屋では、その音の大きさまで戻ったら話し終わり
+            let back_to_room = steady.is_some_and(|s| self.room.recent < s * 1.3);
+            let silero_keep = silero_speech == Some(true) && !only_noise && !back_to_room;
+            let voice_over = only_noise || (self.silero_seen && silero_speech == Some(false));
+            let energy_active = if voice_over {
+                rms >= dynamic_drop_th && !quieter_than_voice
+            } else {
+                rms >= dynamic_drop_th
+            };
+            let neural_still_talking = rnnoise_active
+                && neural_vad_prob >= if voice_over { 0.75 } else { 0.28 }
+                && rms >= keep_th * 0.70;
 
-            if silero_keep || energy_active || neural_still_talking {
+            if !back_to_room && (silero_keep || energy_active || neural_still_talking) {
                 self.speech_samples += vad_samples.len();
                 self.silence_samples = 0;
             } else {
                 self.silence_samples += vad_samples.len();
             }
 
-            let reached_silence = self.silence_samples >= silence_limit;
+            // 短い返事や命令（「送信」「了解です」）は、文の途中の間を気にせず早めに切る。
+            // 間を長めに設定している人（ゆっくり・小声、夜間モードなど）の発話は早めない。
+            let short = self.speech_samples < ms_to_samples(SHORT_SPEECH_MS);
+            let limit = if short && silence_limit < ms_to_samples(500) {
+                (silence_limit * 5 / 8).max(ms_to_samples(200)).min(silence_limit)
+            } else {
+                silence_limit
+            };
+            let reached_silence = self.silence_samples >= limit;
             let reached_max = self.utterance.len() >= max_utterance;
 
             if reached_silence || reached_max {
                 let enough_speech = self.speech_samples >= min_speech;
-                let looks_like_voice = self.silero_seen
-                    || !rnnoise_active
-                    || self.max_neural_prob >= 0.12
-                    || self.speech_samples >= ms_to_samples(240)
-                    || self.speech_peak_rms >= start_th * 1.6;
+                // 最初から最後まで RNNoise が声と言わなかったものは、物音なので認識にかけない
+                let noise_all_along = rnnoise_active && self.max_neural_prob < 0.15;
+                let looks_like_voice = !noise_all_along
+                    && (self.silero_seen
+                        || !rnnoise_active
+                        || self.max_neural_prob >= 0.12
+                        || self.speech_samples >= ms_to_samples(240)
+                        || self.speech_peak_rms >= start_th * 1.6);
 
                 let mut buf = std::mem::take(&mut self.utterance);
                 let trailing_sil = self.silence_samples;
@@ -410,6 +488,40 @@ mod tests {
             }
             _ => panic!("expected SpeechEnd"),
         }
+    }
+
+    #[test]
+    fn loud_fan_does_not_hold_the_utterance() {
+        let mut vad = VadSegmenter::new(VadConfig { silence_ms: 400, ..Default::default() });
+        let fan = frame_of(0.04, 10);
+        for _ in 0..300 {
+            vad.push_frame_dual(&fan, &fan, 0.05, true, Some(false));
+        }
+        let voice = frame_of(0.09, 10);
+        for _ in 0..200 {
+            vad.push_frame_dual(&voice, &voice, 0.9, true, Some(true));
+        }
+        // 声が止んでも扇風機は鳴り続け、Silero も RNNoise も声と間違えている
+        let ended_at = (1..=200).find(|_| {
+            let (_, _, evs) = vad.push_frame_dual(&fan, &fan, 0.4, true, Some(true));
+            evs.iter().any(|e| matches!(e, VadEvent::SpeechEnd(_)))
+        });
+        assert!(ended_at.is_some_and(|n| n <= 70), "{ended_at:?}");
+    }
+
+    #[test]
+    fn noise_after_speech_does_not_hold_the_utterance() {
+        let mut vad = VadSegmenter::new(VadConfig { silence_ms: 400, ..Default::default() });
+        for _ in 0..50 {
+            vad.push_frame_dual(&frame_of(0.2, 10), &frame_of(0.2, 10), 0.9, true, Some(true));
+        }
+        // 話し終わったあとも、声より小さい物音が鳴り続け、Silero はそれを声と間違えている
+        let ended_at = (1..=100).find(|_| {
+            let f = frame_of(0.03, 10);
+            let (_, _, evs) = vad.push_frame_dual(&f, &f, 0.05, true, Some(true));
+            evs.iter().any(|e| matches!(e, VadEvent::SpeechEnd(_)))
+        });
+        assert_eq!(ended_at, Some(25));
     }
 
     #[test]

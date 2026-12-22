@@ -282,7 +282,14 @@ pub struct AppStore {
     pub hud_hint_err: bool,
     pub hud_opacity: f32,
     /// 直近の変更をどの窓が描き直すべきか（隠れている窓を描き直さないため）
+    #[allow(dead_code)]
     pub last_targets: UiTargets,
+    /// メイン画面の非 AudioLevel 更新カウンタ（last_targets 上書きによる取りこぼし防止）
+    pub main_rev: u64,
+    /// ミニ HUD の非 AudioLevel 更新カウンタ
+    pub overlay_rev: u64,
+    /// AudioLevel 専用カウンタ（非表示タブや他タブの再描画・config.clone を抑止）
+    pub level_rev: u64,
     /// 画面の外で設定の入力欄の値が変わった回数（VOICEVOX の自動検出など）。入力欄へ書き戻す合図。
     pub fields_rev: u64,
     /// URL 検出バナーの「登録フォームへ反映」で、チャンネル / フレンドのフォームへ入れる値
@@ -370,6 +377,9 @@ impl AppStore {
             hud_hint_err: false,
             hud_opacity: 1.0,
             last_targets: UiTargets::ALL,
+            main_rev: 1,
+            overlay_rev: 1,
+            level_rev: 0,
             fields_rev: 0,
             url_fill: None,
             url_fill_rev: 0,
@@ -430,6 +440,13 @@ impl AppStore {
         id
     }
 
+    /// メイン画面側のローカル状態変化を通知する（main_rev を必ず進める）
+    pub fn notify_main(&mut self, cx: &mut Context<Self>) {
+        self.last_targets = UiTargets::MAIN;
+        self.main_rev += 1;
+        cx.notify();
+    }
+
     /// app.js の showToast（3.4 秒で消える）
     pub fn show_toast(&mut self, message: impl Into<String>, level: ToastLevel, cx: &mut Context<Self>) {
         let id = self.next_id();
@@ -439,12 +456,12 @@ impl AppStore {
             message: message.into(),
         });
         self.last_targets = UiTargets::MAIN;
+        self.main_rev += 1;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(3400)).await;
             let _ = this.update(cx, |store, cx| {
                 store.toasts.retain(|t| t.id != id);
-                store.last_targets = UiTargets::MAIN;
-                cx.notify();
+                store.notify_main(cx);
             });
         })
         .detach();
@@ -469,6 +486,7 @@ impl AppStore {
                 store.hud_hint = HUD_DEFAULT_HINT.to_string();
                 store.hud_hint_err = false;
                 store.last_targets = UiTargets::OVERLAY;
+                store.overlay_rev += 1;
                 cx.notify();
             });
         }));
@@ -481,6 +499,7 @@ impl AppStore {
         }
         self.active_tab = tab;
         self.last_targets = UiTargets::MAIN;
+        self.main_rev += 1;
         cx.notify();
     }
 
@@ -495,6 +514,7 @@ impl AppStore {
             self.send(ClientCommand::SaveConfig { config: cfg });
         }
         self.last_targets = UiTargets::MAIN;
+        self.main_rev += 1;
         cx.notify();
     }
 
@@ -525,6 +545,7 @@ impl AppStore {
             edit(cfg);
         }
         self.last_targets = UiTargets::MAIN;
+        self.main_rev += 1;
         cx.notify();
     }
 
@@ -631,17 +652,22 @@ impl AppStore {
                     noise_floor,
                     effective_threshold,
                 };
-                // app.js と同じく、表示が変わらないときは描き直さない
+                // app.js と同じく、表示が変わらないときは描き直さない（毎フレーム文字列確保しない）
                 let same = next.pct == self.level.pct
                     && next.speaking == self.level.speaking
                     && next.prob_pct == self.level.prob_pct
                     && next.rnnoise_active == self.level.rnnoise_active
-                    && format!("{:.3}|{:.3}", next.effective_threshold, next.noise_floor)
-                        == format!("{:.3}|{:.3}", self.level.effective_threshold, self.level.noise_floor);
+                    && (next.effective_threshold * 1000.0).round() as i32
+                        == (self.level.effective_threshold * 1000.0).round() as i32
+                    && (next.noise_floor * 1000.0).round() as i32
+                        == (self.level.noise_floor * 1000.0).round() as i32;
                 self.level = next;
                 if same {
                     return;
                 }
+                self.level_rev += 1;
+                cx.notify();
+                return;
             }
             BackendEvent::TranscriptUpdate {
                 text,
@@ -815,6 +841,7 @@ impl AppStore {
                         let _ = this.update(cx, |store, cx| {
                             store.mecari_progress = None;
                             store.last_targets = UiTargets::MAIN;
+                            store.main_rev += 1;
                             cx.notify();
                         });
                     }));
@@ -969,6 +996,12 @@ impl AppStore {
                     return;
                 }
             }
+        }
+        if targets.main {
+            self.main_rev += 1;
+        }
+        if targets.overlay {
+            self.overlay_rev += 1;
         }
         cx.notify();
     }
@@ -1270,6 +1303,7 @@ impl AppStore {
         });
         self.dialog_rev += 1;
         self.last_targets = UiTargets::MAIN;
+        self.main_rev += 1;
         cx.notify();
     }
 
@@ -1293,12 +1327,14 @@ impl AppStore {
             }
         }
         self.last_targets = UiTargets::MAIN;
+        self.main_rev += 1;
         cx.notify();
     }
 
     pub fn cancel_dialog(&mut self, cx: &mut Context<Self>) {
         self.dialog = None;
         self.last_targets = UiTargets::MAIN;
+        self.main_rev += 1;
         cx.notify();
     }
 }

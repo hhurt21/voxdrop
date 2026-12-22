@@ -40,6 +40,8 @@ pub struct MainWindow {
     /// window.confirm は開くと OK ボタンにフォーカスが来る（Enter で OK・Esc でキャンセル）
     dialog_ok: gpui_kit::FocusHandle,
     seen_dialog_rev: u64,
+    seen_main_rev: u64,
+    seen_level_rev: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -67,9 +69,14 @@ const NAV: &[NavEntry] = &[
 
 impl MainWindow {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // メイン画面に関係する変更のときだけ描き直す（HUD 向けの音声レベルなどでは描かない）
-        cx.observe(&store, |_, store, cx| {
-            if store.read(cx).last_targets.main {
+        // メイン画面に関係する変更のときだけ描き直す（AudioLevel はダッシュボード表示中のみ）
+        cx.observe(&store, |this: &mut Self, store, cx| {
+            let s = store.read(cx);
+            let main_dirty = s.main_rev != this.seen_main_rev;
+            let level_dirty = s.active_tab == Tab::Dashboard && s.level_rev != this.seen_level_rev;
+            if main_dirty || level_dirty {
+                this.seen_main_rev = s.main_rev;
+                this.seen_level_rev = s.level_rev;
                 cx.notify();
             }
         })
@@ -127,6 +134,8 @@ impl MainWindow {
             dialog_input,
             dialog_ok: cx.focus_handle().tab_index(0).tab_stop(true),
             seen_dialog_rev: 0,
+            seen_main_rev: 0,
+            seen_level_rev: 0,
             _subs: subs,
         }
     }

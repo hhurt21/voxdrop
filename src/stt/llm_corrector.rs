@@ -2,7 +2,6 @@
 //! Talks cleanly to OpenAI-compatible `llama-server` (Vulkan / CPU, zero CUDA) via WinHTTP.
 
 use crate::config::{DictionaryEntry, LlmCorrectionConfig, SpeechStyle};
-use crate::processor::phonetic::to_normalized_mora;
 use crate::stt::http_asr::parse_url;
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
@@ -36,7 +35,7 @@ pub struct LlmCorrectionRequest<'a> {
 fn build_system_prompt(style: SpeechStyle) -> &'static str {
     match style {
         SpeechStyle::Normal => {
-            "あなたは日本語音声入力の最小限誤字補正器です。音韻（読み）と直前文脈・辞書から空耳や同音異義語だけを最小限で直し、意味や語尾は変えず補正後テキストのみを出力してください。入力に [?語句] がある場合、マーカー外の正しい語句は原則変更せず、[?] 箇所を優先して修復し、出力に [? や ] は絶対に含めないでください。説明や引用符は出力しないでください。"
+            "あなたは日本語の音声認識の聞き違いを直す係です。意味の通らない言葉だけを、読みの似た普通の日本語に直します。意味の通る文は一文字も変えずにそのまま返します。言い換え・要約・返事・追加はしません。[?語句] は聞き違いの可能性が高い所です。直した文だけを出力します。"
         }
         SpeechStyle::Casual => {
             "あなたは日本語チャット補正器です。音韻と文脈から誤認識（[?語句] は低確信度箇所）を最小限で直し、親しい友人向けの自然なタメ口・チャット調に整えてテキストのみを出力してください（[? や ] は出力に含めないこと）。"
@@ -50,9 +49,112 @@ fn build_system_prompt(style: SpeechStyle) -> &'static str {
     }
 }
 
+const FIX_EXAMPLES: [(&str, &str); 4] = [
+    ("これどう家うこと？", "これどういうこと？"),
+    ("今日は休みなので家にいます。", "今日は休みなので家にいます。"),
+    ("明日は歯医者に言ってくる", "明日は歯医者に行ってくる"),
+    ("一緒に遊びませんか？", "一緒に遊びませんか？"),
+];
+
+/// 元の文に無い「。」を LLM が足したときは外す（句読点は後の整形が設定に従って付ける）。
+fn match_ending(heard: &str, mut fixed: String, style: SpeechStyle) -> String {
+    if fixed.ends_with('。') && !heard.trim_end().ends_with('。') {
+        fixed.pop();
+    }
+    // ふつうの口調の文に「です」を足しただけの丁寧化も外す
+    if style == SpeechStyle::Normal && fixed.ends_with("いです") && !heard.contains("です") {
+        fixed.truncate(fixed.len() - "です".len());
+    }
+    fixed
+}
+
+/// 変わった所が、漢字・カタカナの聞き違いか「は／わ」「ず／づ」の書き違いだけか。
+/// ひらがなの語尾や助詞だけの書き換えは、直しではなく言い換えか、文を壊したもの。
+fn changes_only_misheard_words(heard: &str, fixed: &str) -> bool {
+    let a: Vec<char> = heard.chars().collect();
+    let b: Vec<char> = fixed.chars().collect();
+    let word = |c: &char| matches!(c, '\u{4e00}'..='\u{9fff}' | 'ァ'..='ヶ' | '々');
+    let spelling = |x: char, y: char| {
+        x == y || ["はわ", "ずづ", "じぢ", "おを", "えへ"].iter().any(|p| p.contains(x) && p.contains(y))
+    };
+    let hunk_ok = |old: &[char], new: &[char]| {
+        // 日本語の文に外国語を混ぜたものは使わない
+        let latin = |s: &[char]| s.iter().any(|c| c.is_ascii_alphabetic());
+        if latin(new) && !latin(old) {
+            return false;
+        }
+        old.iter().any(word)
+            || !old.is_empty() && old.len() == new.len() && old.iter().zip(new).all(|(&x, &y)| spelling(x, y))
+    };
+
+    // 共通の文字を最長一致でそろえ、変わった所を 1 か所ずつ調べる
+    let mut lcs = vec![vec![0u16; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i][j] = if a[i] == b[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        let (from_i, from_j) = (i, j);
+        while (i < a.len() || j < b.len()) && !(i < a.len() && j < b.len() && a[i] == b[j]) {
+            if j == b.len() || i < a.len() && lcs[i + 1][j] >= lcs[i][j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        if (i, j) != (from_i, from_j) && !hunk_ok(&a[from_i..i], &b[from_j..j]) {
+            return false;
+        }
+        i += 1;
+        j += 1;
+    }
+    true
+}
+
+/// LLM の返事を「聞き違いの直し」として使ってよいか。
+///
+/// 聞き違いなら読みはほとんど変わらない。読みが離れているときは、LLM が返事をしたり
+/// 文を作り替えたりしているので、認識したままの文を使う。
+fn is_safe_correction(heard: &str, fixed: &str, style: SpeechStyle) -> bool {
+    use crate::processor::phonetic::{levenshtein_chars, phonetic_similarity, to_normalized_mora};
+    if fixed.trim().is_empty() || fixed.contains("STT1") || fixed.lines().count() > heard.lines().count().max(1) {
+        return false;
+    }
+    // 読みが同じでも、漢字の文をひらがなに崩したものは使わない
+    let kanji = |s: &str| s.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count();
+    if kanji(fixed) + 1 < kanji(heard) {
+        return false;
+    }
+    let digits = |s: &str| s.chars().filter(|c| c.is_numeric()).collect::<String>();
+    // 「足りない→足りる」のような逆の意味や、質問と答えの入れ替わりは使わない
+    let count = |s: &str, words: &[&str]| words.iter().map(|w| s.matches(w).count()).sum::<usize>();
+    let (no, ask) = (["ない", "ません", "なかった", "ねえ", "ねぇ"], ["？", "?"]);
+    if count(heard, &no) != count(fixed, &no) || (count(heard, &ask) > 0) != (count(fixed, &ask) > 0) {
+        return false;
+    }
+    // 口調を変える設定では語尾が変わるぶん、ゆるく見る
+    let (closest, same_digits) = match style {
+        SpeechStyle::Normal => (0.7, digits(heard) == digits(fixed)),
+        _ => (0.4, true),
+    };
+    // 漢字の読み違え（「周って」を「しゅうって」と読むなど）があるので、長い文では 3 拍まで認める
+    let changed = levenshtein_chars(&to_normalized_mora(heard), &to_normalized_mora(fixed));
+    let near = style != SpeechStyle::Normal
+        || changed <= 2
+        || changed == 3 && phonetic_similarity(heard, fixed) >= 0.8;
+    same_digits
+        && near
+        && (style != SpeechStyle::Normal || changes_only_misheard_words(heard, fixed))
+        && phonetic_similarity(heard, fixed) >= closest
+        && crate::processor::repetition::collapse_impossible_repeats(fixed, None).chars().count()
+            >= fixed.chars().count().min(heard.chars().count())
+}
+
 pub fn build_user_prompt(req: &LlmCorrectionRequest<'_>) -> String {
     let mut parts = Vec::new();
-    let kana_hint = to_normalized_mora(req.primary_text);
+    // 読みのひらがなは渡さない。小さいモデルはそれをそのまま答えにして、漢字の文をひらがなに崩す
     let display_primary = req
         .annotated_primary_text
         .filter(|s| !s.trim().is_empty())
@@ -63,9 +165,6 @@ pub fn build_user_prompt(req: &LlmCorrectionRequest<'_>) -> String {
         if !sec.trim().is_empty() && sec.trim() != req.primary_text.trim() {
             parts.push(format!("第二認識(STT2合議用): {}", sec.trim()));
         }
-    }
-    if !kana_hint.is_empty() {
-        parts.push(format!("読み目安: {}", kana_hint));
     }
     if !req.target_label.trim().is_empty() {
         parts.push(format!("宛先: {}", req.target_label.trim()));
@@ -110,11 +209,32 @@ pub fn parse_chat_completion_response(body: &[u8]) -> Result<String, String> {
         .trim_matches('"')
         .trim_matches('「')
         .trim_matches('」')
+        .replace("</s>", "")
+        .replace("<|im_end|>", "")
         .replace("[?", "")
         .replace(']', "")
         .trim()
         .to_string();
     Ok(text)
+}
+
+/// 自分の PC のサーバーが動いているかを先に確かめる。
+///
+/// Windows は閉じているポートへの接続を約 2 秒かけてあきらめる。サーバーが止まっていると
+/// 発話のたびにそのぶん待たされるので、動いていれば 1 ms 未満で済む確認で先に見切る。
+fn local_server_listening(host: &str, port: u16) -> bool {
+    let ip = match host.trim_matches(['[', ']']) {
+        h if h.eq_ignore_ascii_case("localhost") => std::net::Ipv4Addr::LOCALHOST.into(),
+        h => match h.parse::<std::net::IpAddr>() {
+            Ok(ip) if ip.is_loopback() => ip,
+            _ => return true, // ほかの PC のサーバーは、これまでどおり接続してみる
+        },
+    };
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::new(ip, port),
+        std::time::Duration::from_millis(100),
+    )
+    .is_ok()
 }
 
 pub fn correct_transcript_with_llm(
@@ -125,6 +245,9 @@ pub fn correct_transcript_with_llm(
         return Ok(req.primary_text.to_string());
     }
     let parsed = parse_url(&cfg.base_url)?;
+    if !local_server_listening(&parsed.host, parsed.port) {
+        return Err("LLM サーバーが起動していません".into());
+    }
     let ep = cfg.endpoint_path.trim();
     let ep = if ep.is_empty() {
         "/v1/chat/completions".to_string()
@@ -139,13 +262,22 @@ pub fn correct_transcript_with_llm(
         format!("{}{}", parsed.base_path.trim_end_matches('/'), ep)
     };
 
+    let mut messages = vec![json!({ "role": "system", "content": build_system_prompt(req.style) })];
+    if req.style == SpeechStyle::Normal {
+        // 小さいモデルは説明だけでは返事や言い換えをしやすいので、例を見せる
+        for (heard, fixed) in FIX_EXAMPLES {
+            messages.push(json!({ "role": "user", "content": format!("第一認識(STT1): {heard}\n出力（補正後テキストのみ）:") }));
+            messages.push(json!({ "role": "assistant", "content": fixed }));
+        }
+    }
+    messages.push(json!({ "role": "user", "content": build_user_prompt(req) }));
     let payload = json!({
         "model": if cfg.model.trim().is_empty() { "qwen3-1.7b" } else { cfg.model.trim() },
-        "messages": [
-            { "role": "system", "content": build_system_prompt(req.style) },
-            { "role": "user", "content": build_user_prompt(req) }
-        ],
-        "temperature": 0.1,
+        "messages": messages,
+        // Qwen3 が考えごとを書き出して時間切れになるのを防ぐ（ほかのモデルでは無視される）
+        "chat_template_kwargs": { "enable_thinking": false },
+        "cache_prompt": true,
+        "temperature": 0.0,
         "max_tokens": 180
     });
     let body_bytes = serde_json::to_vec(&payload).map_err(|e| format!("JSON生成失敗: {}", e))?;
@@ -204,7 +336,7 @@ pub fn correct_transcript_with_llm(
                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
             );
 
-            WinHttpSendRequest(
+            let sent = WinHttpSendRequest(
                 req_h,
                 None,
                 Some(body_bytes.as_ptr() as *const c_void),
@@ -212,10 +344,16 @@ pub fn correct_transcript_with_llm(
                 body_bytes.len() as u32,
                 0,
             )
-            .map_err(|e| format!("LLM送信失敗: {}", e))?;
-
-            WinHttpReceiveResponse(req_h, std::ptr::null_mut())
-                .map_err(|e| format!("LLM応答待機失敗: {}", e))?;
+            .map_err(|e| format!("LLM送信失敗: {}", e))
+            .and_then(|_| {
+                WinHttpReceiveResponse(req_h, std::ptr::null_mut())
+                    .map_err(|e| format!("LLM応答待機失敗: {}", e))
+            });
+            if let Err(e) = sent {
+                let _ = WinHttpCloseHandle(req_h);
+                let _ = WinHttpCloseHandle(connect);
+                return Err(e);
+            }
 
             let mut status: u32 = 0;
             let mut slen = std::mem::size_of::<u32>() as u32;
@@ -260,7 +398,9 @@ pub fn correct_transcript_with_llm(
             return Err(format!("LLM HTTP {}", status));
         }
         let corrected = parse_chat_completion_response(&bytes)?;
-        if corrected.is_empty() {
+        let corrected = match_ending(req.primary_text, corrected, req.style);
+        if !is_safe_correction(req.primary_text, &corrected, req.style) {
+            eprintln!("[voxdrop llm] 元の文から離れすぎた補正は使いません: {corrected}");
             Ok(req.primary_text.to_string())
         } else {
             Ok(corrected)
@@ -388,6 +528,14 @@ pub fn ensure_llm_server_running_with_dirs(
     };
 
     let mut args = parse_windows_args(&cfg.server_args);
+    // モデルは共有の置き場へ移ることがある。引数に残った古い場所のままだとサーバーがすぐ落ちる
+    if let Some(i) = args.iter().position(|a| a == "-m" || a == "--model") {
+        if args.get(i + 1).is_some_and(|p| !Path::new(p).is_file()) {
+            if let Some(found) = crate::stt::local::find_llm_model_path(&cfg.model_file, stt_cfg, runtime_dir) {
+                args[i + 1] = found.display().to_string();
+            }
+        }
+    }
     if args.is_empty() {
         let gguf = crate::stt::local::find_llm_model_path(&cfg.model_file, stt_cfg, runtime_dir)
             .ok_or_else(|| {
@@ -465,6 +613,30 @@ pub fn stop_llm_server_if_started_by_us() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_near_homophone_corrections_are_used() {
+        let ok = |a, b| is_safe_correction(a, b, SpeechStyle::Normal);
+        assert!(ok("これどう家うこと？", "これどういうこと？"));
+        assert!(ok("明日は歯医者に言ってくる", "明日は歯医者に行ってくる"));
+        assert!(!ok("今日は家ですか？", "はい、今日は家にいます。"));
+        assert!(!ok("9時から始めよう", "8時から始めよう"));
+        assert!(!ok("了解です", ""));
+        assert!(ok("回復薬が足りないから戻るは", "回復薬が足りないから戻るわ"));
+        assert!(!ok("さっきのやつ、もう一回やろう", "さっきるやつ、もう一回やろう"));
+        assert!(!ok("ガチャ全然当たらないわ", "ガチャ全然当たらないだわ"));
+        assert!(!ok("ガチャ全然当たらないわ", "ガチャが全然当たらないだわ"));
+        assert!(!ok("右から適が来てる", "右から光が来てる"));
+        assert!(ok("右から適が来てる", "右から敵が来てる"));
+        assert!(ok("ボスの後ろに周って攻撃して", "ボスの後ろに回って攻撃して"));
+        assert!(ok("ちょっと飲み者買ってくる", "ちょっと飲み物買ってくる"));
+        assert!(!ok("右から適が来てる", "Rightから適が来てる"));
+        assert!(!ok("回復薬が足りないから戻るは", "回復薬が足りるから戻るは"));
+        assert!(!ok("リンパさんは今日は家ですか？", "リンパさんは今日は家にいます"));
+        assert!(!ok("昨日の試合は感動下", "昨日の試合は感動的だった"));
+        assert!(!ok("明日は会社を休みます", "あしたはかいしゃをやすみます"));
+        assert!(!ok("了解です", "了解です。了解です。了解です。了解です。"));
+    }
 
     #[test]
     fn parses_openai_chat_completion_cleanly() {

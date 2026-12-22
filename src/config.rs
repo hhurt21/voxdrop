@@ -937,6 +937,8 @@ pub struct DiscordTtsConfig {
     pub use_mecari: bool,
     /// Mecari を使わない時間がこの秒数続いたらメモリから外す（デフォルト: 30）
     pub mecari_idle_unload_sec: u64,
+    /// VOICEVOX が使えないとき、内蔵の予備の声で読み上げる（デフォルト: true）
+    pub backup_voice: bool,
     pub voicevox: VoicevoxConfig,
 }
 
@@ -961,6 +963,7 @@ impl Default for DiscordTtsConfig {
             slang_normalize: true,
             use_mecari: false,
             mecari_idle_unload_sec: 30,
+            backup_voice: true,
             voicevox: VoicevoxConfig::default(),
         }
     }

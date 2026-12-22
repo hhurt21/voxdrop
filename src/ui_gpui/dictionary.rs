@@ -6,7 +6,7 @@ use super::commands::form_grid;
 use super::fields::{
     base64_encode, join_csv, plain_input, set_text, split_csv, text_of, ConfigField,
 };
-use super::store::{AppStore, ToastLevel};
+use super::store::{AppStore, Tab, ToastLevel};
 use super::theme as t;
 use super::widgets::{self, input, BtnKind};
 use super::win32;
@@ -307,6 +307,7 @@ pub struct DictionaryTab {
     habits: Entity<PairRows>,
     /// IME 取り込みプレビューのチェック（既存と重複するものは最初から外す）
     ime_checks: Vec<bool>,
+    seen_main_rev: u64,
     seen_ime_rev: u64,
     seen_config_rev: u64,
     _subs: Vec<Subscription>,
@@ -335,12 +336,21 @@ impl DictionaryTab {
         let habits = mk(PairKind::Habit, window, cx);
         subs.push(
             cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
+                let (main_rev, active) = {
+                    let s = store.read(cx);
+                    (s.main_rev, s.active_tab == Tab::Dictionary)
+                };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 this.sync(window, cx);
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
         );
+        let seen_main_rev = store.read(cx).main_rev;
         let mut this = Self {
             store,
             fillers,
@@ -349,6 +359,7 @@ impl DictionaryTab {
             emoji,
             habits,
             ime_checks: Vec::new(),
+            seen_main_rev,
             seen_ime_rev: 0,
             seen_config_rev: 0,
             _subs: subs,
@@ -358,24 +369,23 @@ impl DictionaryTab {
     }
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (rev, ime_rev, cfg, preview) = {
+        let (rev, ime_rev) = {
             let s = self.store.read(cx);
-            (
-                s.config_rev,
-                s.ime_preview_rev,
-                s.config.clone(),
-                s.ime_preview.clone(),
-            )
+            (s.config_rev, s.ime_preview_rev)
         };
         if rev != self.seen_config_rev {
             self.seen_config_rev = rev;
-            if let Some(cfg) = cfg {
+            if let Some(cfg) = self.store.read(cx).config.clone() {
                 self.fillers.sync(&cfg, window, cx);
             }
         }
         if ime_rev != self.seen_ime_rev {
             self.seen_ime_rev = ime_rev;
-            self.ime_checks = preview
+            self.ime_checks = self
+                .store
+                .read(cx)
+                .ime_preview
+                .as_ref()
                 .map(|p| p.entries.iter().map(|e| !e.is_duplicate).collect())
                 .unwrap_or_default();
         }
@@ -446,7 +456,7 @@ impl DictionaryTab {
         self.store.update(cx, |s, cx| {
             s.send(ClientCommand::ImportImeEntries { entries: picked });
             s.ime_preview = None;
-            cx.notify();
+            s.notify_main(cx);
         });
     }
 
@@ -476,7 +486,7 @@ impl DictionaryTab {
                         move |_, _, cx| {
                             s_close.update(cx, |s, cx| {
                                 s.ime_preview = None;
-                                cx.notify();
+                                s.notify_main(cx);
                             })
                         },
                     )),

@@ -3,7 +3,7 @@
 
 use super::dm_tts::parse_int_js;
 use super::fields::{set_text, text_of, ConfigField};
-use super::store::{AppStore, PhraseKey, ToastLevel};
+use super::store::{AppStore, PhraseKey, Tab, ToastLevel};
 use super::theme as t;
 use super::widgets::{self, rich_hint, BtnKind, Seg};
 use crate::config::AppConfig;
@@ -19,6 +19,7 @@ pub struct PhraseEditor {
     input: Entity<InputState>,
     /// 入力欄を空にしている最中（打ちかけの語を消し直さない）
     clearing: bool,
+    seen_main_rev: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -54,22 +55,35 @@ impl PhraseEditor {
         // 何かの保存で打ちかけの語が一覧へ入ったら、入力欄を空にする（app.js getPhraseList）
         subs.push(
             cx.observe_in(&store, window, move |this: &mut Self, store, window, cx| {
-                let pending = store.read(cx).phrase_pending.iter().any(|(k, _)| *k == key);
+                let (main_rev, active, pending) = {
+                    let s = store.read(cx);
+                    (
+                        s.main_rev,
+                        s.active_tab == Tab::Commands,
+                        s.phrase_pending.iter().any(|(k, _)| *k == key),
+                    )
+                };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 if !pending && !text_of(&this.input, cx).trim().is_empty() {
                     this.clearing = true;
                     set_text(&this.input, "", window, cx);
                     this.clearing = false;
                 }
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
         );
+        let seen_main_rev = store.read(cx).main_rev;
         Self {
             store,
             key,
             input,
             clearing: false,
+            seen_main_rev,
             _subs: subs,
         }
     }
@@ -255,6 +269,7 @@ pub struct CommandsTab {
     store: Entity<AppStore>,
     editors: Vec<(PhraseKey, Entity<PhraseEditor>)>,
     nav_delay: ConfigField,
+    seen_main_rev: u64,
     seen_config_rev: u64,
     _subs: Vec<Subscription>,
 }
@@ -302,25 +317,31 @@ impl CommandsTab {
         );
         subs.push(
             cx.observe_in(&store, window, |this: &mut Self, store, window, cx| {
-                let (rev, cfg) = {
+                let (main_rev, rev, active) = {
                     let s = store.read(cx);
-                    (s.config_rev, s.config.clone())
+                    (s.main_rev, s.config_rev, s.active_tab == Tab::Commands)
                 };
+                if main_rev == this.seen_main_rev {
+                    return;
+                }
+                this.seen_main_rev = main_rev;
                 if rev != this.seen_config_rev {
                     this.seen_config_rev = rev;
-                    if let Some(cfg) = cfg {
+                    if let Some(cfg) = store.read(cx).config.clone() {
                         this.nav_delay.sync(&cfg, window, cx);
                     }
                 }
-                if store.read(cx).last_targets.main {
+                if active {
                     cx.notify();
                 }
             }),
         );
+        let seen_main_rev = store.read(cx).main_rev;
         let mut this = Self {
             store,
             editors,
             nav_delay,
+            seen_main_rev,
             seen_config_rev: 0,
             _subs: subs,
         };

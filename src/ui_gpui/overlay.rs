@@ -13,6 +13,8 @@ use gpui_kit::{
 
 pub struct OverlayView {
     store: Entity<AppStore>,
+    seen_overlay_rev: u64,
+    seen_level_rev: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,13 +31,20 @@ enum HudState {
 impl OverlayView {
     pub fn new(store: Entity<AppStore>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         // HUD に関係する変更のときだけ描き直す（メイン画面向けのトーストなどでは描かない）
-        cx.observe(&store, |_, store, cx| {
-            if store.read(cx).last_targets.overlay {
+        cx.observe(&store, |this: &mut Self, store, cx| {
+            let s = store.read(cx);
+            if s.overlay_rev != this.seen_overlay_rev || s.level_rev != this.seen_level_rev {
+                this.seen_overlay_rev = s.overlay_rev;
+                this.seen_level_rev = s.level_rev;
                 cx.notify();
             }
         })
         .detach();
-        Self { store }
+        Self {
+            store,
+            seen_overlay_rev: 0,
+            seen_level_rev: 0,
+        }
     }
 }
 

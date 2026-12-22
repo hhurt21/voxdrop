@@ -23,6 +23,8 @@ encoding_rs = "0.8"
 # v1.10.0 Mecari: standalone Wasm runtime and .xz model decompression
 wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 lzma-rs = "0.3"
+# VOICEVOX が使えないときの予備の声（純 Rust。Tsubu Browser と同じ vendor/chibi）
+tsubu-speech = { path = "crates/speech" }
 # GPUI の画面（feature `ui-gpui`、既定）。gpui-kit は gpui と gpui-component の組み合わせを固定して読み込む
 gpui-kit = { version = "=1.1.0", optional = true, default-features = false, features = ["gpui-pre", "component", "assets"] }
 async-channel = { version = "2", optional = true }
@@ -44,6 +46,7 @@ embed-dict = ["lindera/embed-ipadic"]
 version = "0.61"
 features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Networking_WinHttp",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",

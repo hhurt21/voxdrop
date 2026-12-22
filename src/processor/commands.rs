@@ -599,6 +599,13 @@ pub fn parse_voice_command_ex(
 
     let without_trailing_punct = trim_trailing_punct(trimmed);
 
+    if let Some(command) = standalone_short_command(without_trailing_punct, cfg) {
+        return CommandParseResult {
+            remaining_text: String::new(),
+            command: Some(command),
+        };
+    }
+
     let mut candidates: Vec<(VoiceCommand, String)> = Vec::new();
     let groups: &[(VoiceCommand, &[String])] = &[
         (VoiceCommand::Send, &cfg.send),
@@ -719,6 +726,34 @@ pub fn parse_voice_command_ex(
         remaining_text: trimmed.to_string(),
         command: None,
     }
+}
+
+/// 「削除」「さくじょ、一つ戻」のように、発話の全部が短い命令だけのときの判定。
+///
+/// 文の途中や終わりに出てきただけの「削除」などは普通の会話なので、ここでは拾わない。
+/// 続けて言い直したときは、最後の命令を採る。
+fn standalone_short_command(text: &str, cfg: &VoiceCommandsConfig) -> Option<VoiceCommand> {
+    const CLEAR: &[&str] = &["削除", "さくじょ", "削除して", "さくじょして", "全部削除", "全部削除して"];
+    const UNDO: &[&str] = &[
+        "一つ戻", "ひとつもど", "ひとつ戻", "1つ戻", "一つ戻る", "ひとつ戻る", "ひとつもどる", "1つ戻る",
+        "一つ戻し", "ひとつもどし", "ひとつもどして", "1つ戻して", "一個戻して", "1個戻して",
+    ];
+    let mut last = None;
+    for part in text.split(|c: char| c.is_whitespace() || "、。，．,.！？!?".contains(c)) {
+        if part.is_empty() {
+            continue;
+        }
+        let is = |list: &[&str]| list.iter().any(|p| strip_suffix_kana_ci(part, p) == Some(""));
+        let said = |list: &[String]| list.iter().any(|p| strip_suffix_kana_ci(part, p.trim()) == Some(""));
+        last = Some(if !cfg.clear_all.is_empty() && (is(CLEAR) || said(&cfg.clear_all)) {
+            VoiceCommand::ClearAll
+        } else if !cfg.undo.is_empty() && (is(UNDO) || said(&cfg.undo)) {
+            VoiceCommand::Undo
+        } else {
+            return None;
+        });
+    }
+    last
 }
 
 /// Case-insensitive + Katakana/Hiragana-insensitive suffix strip that returns the original prefix slice.
@@ -854,6 +889,26 @@ mod tests {
             },
         ];
         cfg
+    }
+
+    #[test]
+    fn short_commands_work_only_when_said_alone() {
+        let cfg = VoiceCommandsConfig::default();
+        for (said, want) in [
+            ("さくじょ、一つ戻", VoiceCommand::Undo),
+            ("削除。", VoiceCommand::ClearAll),
+            ("さくじょ", VoiceCommand::ClearAll),
+            ("ひとつもどし。", VoiceCommand::Undo),
+            ("送信", VoiceCommand::Send),
+            ("送信。", VoiceCommand::Send),
+        ] {
+            let got = parse_voice_command(said, &cfg);
+            assert_eq!(got.command, Some(want), "{said}");
+            assert_eq!(got.remaining_text, "", "{said}");
+        }
+        for talk in ["そのファイルは削除", "明日、削除", "画面が一つ戻る"] {
+            assert_eq!(parse_voice_command(talk, &cfg).command, None, "{talk}");
+        }
     }
 
     #[test]

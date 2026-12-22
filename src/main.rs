@@ -324,6 +324,9 @@ pub fn merge_profile_filter(
     merged
 }
 
+/// 発話の音声に含まれる、話す前（pre-roll）と話し終わりの無音のおおよその長さ。
+const VAD_MARGIN_SEC: f32 = 0.7;
+
 fn build_stt_prompt_hints(cfg: &AppConfig, active_profile: Option<&GameProfile>) -> String {
     build_stt_prompt_hints_with_ctx(cfg, active_profile, &[], None)
 }
@@ -749,6 +752,10 @@ impl AppState {
     fn effective_filter(&self) -> TextFilterConfig {
         let mut f = merge_profile_filter(&self.config.filter, self.active_profile());
         for h in &self.config.speech_habits {
+            // 以前の版が覚えてしまった、読みの似ていない組は使わない
+            if !processor::phonetic::is_plausible_habit(&h.from, &h.to) {
+                continue;
+            }
             if !h.from.trim().is_empty() {
                 f.dictionary.push(h.clone());
             }
@@ -969,7 +976,32 @@ fn spawn_stt_worker(
             None;
         let mut secondary_cache: Option<(String, Arc<dyn SttEngine>)> = None;
 
-        while let Ok(msg) = rx.recv() {
+        let mut llm_failing = false;
+        let mut pending: Option<SttWorkerMsg> = None;
+        loop {
+            let mut msg = match pending.take() {
+                Some(m) => m,
+                None => match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => break,
+                },
+            };
+            // Drop stale streaming previews if a newer preview or a final utterance/control message is already queued.
+            if matches!(msg, SttWorkerMsg::TranscribePreview { .. }) {
+                let mut superseded = false;
+                while let Ok(next) = rx.try_recv() {
+                    if matches!(next, SttWorkerMsg::TranscribePreview { .. }) {
+                        msg = next;
+                    } else {
+                        pending = Some(next);
+                        superseded = true;
+                        break;
+                    }
+                }
+                if superseded {
+                    continue;
+                }
+            }
             match msg {
                 SttWorkerMsg::Transcribe {
                     samples,
@@ -1103,6 +1135,21 @@ fn spawn_stt_worker(
                         engine.transcribe_with_confidence(&wsola_input, &ctx)
                     };
 
+                    // 話した長さではありえない連呼（「送信、送信、送信。」）をここで消す
+                    let speech_sec = (duration_sec - VAD_MARGIN_SEC).max(0.3);
+                    let primary_res = primary_res.map(|mut r| {
+                        if accuracy.stutter_cleanup {
+                            let fixed = processor::repetition::collapse_impossible_repeats(
+                                &r.text,
+                                Some(speech_sec),
+                            );
+                            if fixed != r.text {
+                                r.text = fixed;
+                                r.tokens.clear(); // 文と位置が合わなくなるので使わない
+                            }
+                        }
+                        r
+                    });
                     let mut final_text_res: Result<String, String> =
                         primary_res.as_ref().map(|r| r.text.clone()).map_err(|e| e.clone());
                     let mut low_conf_spans: Vec<(usize, usize)> = Vec::new();
@@ -1199,10 +1246,29 @@ fn spawn_stt_worker(
                                     dictionary: &dict,
                                     style: speech_style,
                                 };
-                                if let Ok(llm_out) =
-                                    stt::llm_corrector::correct_transcript_with_llm(&accuracy.llm, &req)
-                                {
-                                    final_text_res = Ok(llm_out);
+                                match stt::llm_corrector::correct_transcript_with_llm(
+                                    &accuracy.llm,
+                                    &req,
+                                ) {
+                                    Ok(llm_out) => {
+                                        llm_failing = false;
+                                        if llm_out != *cur_txt {
+                                            low_conf_spans.clear(); // 位置は直す前の文のもの
+                                        }
+                                        final_text_res = Ok(llm_out);
+                                    }
+                                    Err(e) => {
+                                        eprintln!("[voxdrop llm] 補正できませんでした: {e}");
+                                        // 効いていないことに気づけるよう、止まり始めに一度だけ知らせる
+                                        if !llm_failing {
+                                            llm_failing = true;
+                                            let _ = proxy.send_event(UserEvent::Audio(
+                                                AudioEvent::Notice(format!(
+                                                    "ローカルLLM補正が効いていません（{e}）。認識した文をそのまま使います。"
+                                                )),
+                                            ));
+                                        }
+                                    }
                                 }
                             }
                         }
