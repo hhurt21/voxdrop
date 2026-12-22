@@ -11,7 +11,7 @@
 ## 主な特徴
 
 ### 1. 6層極限認識パイプライン × 非LLM音韻自動置換 × 全GPUベンダー対応（CUDA不要）
-- **Whisper Large-v3-Turbo (Q8_0) 同梱・即時利用**: 単体実行ファイル **`voxdrop.exe`** にランタイム・日本語モデル・Silero VAD を内蔵し、起動するだけで即利用できます。
+- **1 つの exe ですぐ使える**: **`voxdrop.exe`** にランタイム・日本語辞書・Silero VAD（声の検出）を内蔵しています。Silero VAD は設定なしで有効です。日本語の音声認識モデルは初回起動時に自動でダウンロードします。
 - **CUDA 不要のマルチGPU加速**: AMD Radeon / NVIDIA GeForce / Intel Arc / 内蔵GPU では **Vulkan (`whisper.cpp` / `llama-server`)** および **DirectML (`sherpa-onnx` Qwen3-ASR / DPDFNet / GTCRN / 3D-Speaker)** で高速推論し、非対応環境でも **CPU (AVX2/SSE)** へ自動フォールバックします。
 - **v1.8.0 非LLM 高精度パイプライン**:
   - **形態素解析 (`Lindera` IPADIC) × 非LLM音韻辞書自動置換**: 辞書登録語句と入力文を全ひらがなモーラへ展開し、同音異字（例：`気象獣` → `輝晶獣`、3モーラ以上）を **ローカルLLMなし・数ms** で自動補正します。

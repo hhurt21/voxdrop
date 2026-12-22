@@ -38,6 +38,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err(format!("Missing required Vulkan Whisper DLL: {}", p.display()).into());
             }
         }
+        // 声の検出（Silero VAD）。アプリはファイルがあれば自動で使うので、設定は要らない
+        for (rel, p) in [
+            ("bin/onnxruntime.dll", bin_dir.join("onnxruntime.dll")),
+            ("bin/onnxruntime_providers_shared.dll", bin_dir.join("onnxruntime_providers_shared.dll")),
+            ("bin/sherpa-onnx-c-api.dll", bin_dir.join("sherpa-onnx-c-api.dll")),
+            ("models/silero_vad.onnx", bin_dir.with_file_name("models").join("silero_vad.onnx")),
+        ] {
+            if !p.is_file() {
+                return Err(format!("Missing required Silero VAD file: {}", p.display()).into());
+            }
+            files.push((rel.into(), p));
+        }
     }
 
     // Mode A: Whisper.cpp Vulkan GPU + Kotoba-Whisper v2.0 GGML model (single .bin file!)
