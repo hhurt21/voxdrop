@@ -157,8 +157,8 @@ impl TrayManager {
 }
 
 /// tray-icon がアイコンに付ける番号の候補。0.21 では 2（ID を作るときにも 1 つ数えるため）だが、
-/// 部品の中の数え方なので少し広めに見る。窓は前回の VoxDrop の物なので、ほかのアプリの分は消えない。
-const TRAY_UIDS: std::ops::RangeInclusive<u32> = 1..=4;
+/// 作り直すたびに 2 ずつ増える（RetryTray は最大 30 回）ので広めに見る。窓は前回の VoxDrop の物なので、ほかのアプリの分は消えない。
+const TRAY_UIDS: std::ops::RangeInclusive<u32> = 1..=64;
 
 /// 控えておいた前回のアイコンの窓番号を読む。壊れていれば None
 fn parse_handle(text: &str) -> Option<isize> {

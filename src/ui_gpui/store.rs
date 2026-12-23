@@ -931,13 +931,14 @@ impl AppStore {
                 // app.js: updateModeButtons / updateActivationButtons は設定側にも反映される
                 // 「ミニHUDオーバーレイを表示」のチェックも HUD の表示に合わせる（次の保存で設定へ入る）
                 if let Some(cfg) = self.config.as_mut() {
-                    cfg.input_mode = input_mode;
-                    cfg.activation_mode = activation_mode;
-                    cfg.overlay.enabled = overlay_visible;
+                    sync_config_from_status(cfg, &self.status, overlay_visible);
                 }
             }
             BackendEvent::AudioDevices { devices, selected } => {
                 self.devices = devices;
+                if let Some(cfg) = self.config.as_mut() {
+                    cfg.audio_device = selected.clone();
+                }
                 self.selected_device = selected.unwrap_or_default();
                 self.devices_rev += 1;
             }
@@ -1249,6 +1250,13 @@ impl AppStore {
                     ("声紋: モデル未導入".into(), PillKind::Plain)
                 };
             }
+            BackendEvent::TaskFailed { task } => match task.as_str() {
+                "bench" => self.bench_result = None,
+                "bench3" => self.bench3 = None,
+                "tuner" => self.tuner = None,
+                "calibration" => self.calibration = None,
+                _ => {}
+            },
             BackendEvent::AutoTunerResult { proposal } => {
                 self.tuner = Some(TunerView::Proposal(proposal));
             }
@@ -1372,4 +1380,45 @@ fn local_time_hms() -> String {
     use windows::Win32::System::SystemInformation::GetLocalTime;
     let t = unsafe { GetLocalTime() };
     format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
+}
+
+/// 本体だけで変わる項目を画面側の設定の控えへ写す。
+/// 保存は控えを丸ごと送るので、写し忘れた項目は次の保存で元に戻ってしまう
+fn sync_config_from_status(cfg: &mut AppConfig, status: &StatusView, overlay_visible: bool) {
+    cfg.input_mode = status.input_mode;
+    cfg.activation_mode = status.activation_mode;
+    // 配信セーフ中に隠れているだけのときは、設定まで OFF にしない
+    if !status.panic_mode {
+        cfg.overlay.enabled = overlay_visible;
+    }
+    cfg.guard.target_locked = status.target_locked;
+    cfg.discord_targets.active_target_id = status.active_discord_target_id.clone();
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn lock_target_and_overlay_survive_the_next_save() {
+        let mut cfg = AppConfig::default();
+        cfg.overlay.enabled = true;
+        cfg.discord_targets.active_target_id = Some("old".into());
+        let mut status = StatusView {
+            target_locked: true,
+            active_discord_target_id: Some("new".into()),
+            panic_mode: true,
+            ..Default::default()
+        };
+        sync_config_from_status(&mut cfg, &status, false);
+        assert!(cfg.guard.target_locked);
+        assert_eq!(cfg.discord_targets.active_target_id.as_deref(), Some("new"));
+        assert!(cfg.overlay.enabled, "配信セーフで隠れただけなのに設定が OFF になった");
+
+        status.panic_mode = false;
+        status.active_discord_target_id = None;
+        sync_config_from_status(&mut cfg, &status, false);
+        assert!(!cfg.overlay.enabled);
+        assert_eq!(cfg.discord_targets.active_target_id, None);
+    }
 }

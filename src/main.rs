@@ -101,6 +101,8 @@ pub(crate) enum UserEvent {
     /// ミニ HUD が閉じられた（GPUI 版の HUD には閉じるボタンが無い）
     #[cfg_attr(feature = "ui-gpui", allow(dead_code))]
     OverlayCloseRequested,
+    /// トレイのアイコンを作れなかったときの作り直し（last = これが最後の回）
+    RetryTray { last: bool },
     /// ミニ HUD が動かされた（物理座標）
     OverlayMoved { x: i32, y: i32 },
     Tray(TrayAction),
@@ -125,6 +127,11 @@ pub(crate) enum UserEvent {
         result: Result<String, String>,
     },
     ThreeStageBenchDone(stats::ThreeStageBenchmarkReport),
+    BenchSuiteDone {
+        results: Vec<stats::BenchmarkCaseResult>,
+        avg_similarity: f32,
+    },
+    AutoTunerDone(Result<stats::AutoTunerProposal, String>),
     SpeakerEnrollDone(Result<audio::speaker_id::SpeakerProfile, String>),
     AbCompareDone {
         id: u64,
@@ -622,6 +629,14 @@ struct AppState {
     speaker_enroll_active: bool,
     speaker_enroll_buf: Vec<f32>,
     pending_low_conf_spans: Vec<(usize, usize)>,
+    /// 測定・声紋登録・滑舌診断のためだけに録音を ON にしたか（終わったら OFF へ戻す）
+    auto_listen: bool,
+    /// 最後に前面だった、VoxDrop 以外のプロセス
+    last_external_process: String,
+    /// 次の設定保存が成功したときに出す文（既定は「設定を保存しました」）
+    pending_save_message: Option<String>,
+    /// 実行中のベンチマークの種類（"bench" / "bench3" / "tuner"）
+    bench_running: Option<&'static str>,
 }
 
 impl AppState {
@@ -696,6 +711,10 @@ impl AppState {
             speaker_enroll_active: false,
             speaker_enroll_buf: Vec::new(),
             pending_low_conf_spans: Vec::new(),
+            auto_listen: false,
+            last_external_process: String::new(),
+            pending_save_message: None,
+            bench_running: None,
         }
     }
 
@@ -1362,7 +1381,7 @@ fn spawn_model_download(
     custom_filename: Option<String>,
     state: &AppState,
     proxy: Proxy,
-) {
+) -> bool {
     let resolved = stt::local::resolve_download_model_dir(
         &state.config.stt.model_dir,
         state.runtime_dir.as_deref(),
@@ -1375,7 +1394,12 @@ fn spawn_model_download(
         resolved
     };
     let data_dir = state.data_dir();
+    let key = format!("{}|{}", model_id, custom_filename.as_deref().or(custom_url.as_deref()).unwrap_or(""));
+    let Some(guard) = DownloadGuard::acquire(&key) else {
+        return false;
+    };
     thread::spawn(move || {
+        let _guard = guard;
         let res = stt::downloader::download_model_into_with_data(
             &model_id,
             custom_url.as_deref(),
@@ -1410,6 +1434,7 @@ fn spawn_model_download(
         };
         let _ = proxy.send_event(ev);
     });
+    true
 }
 
 fn spawn_stt_loader(
@@ -1812,6 +1837,13 @@ fn set_listening_state(
     ui: &UiSink,
     tray: &Option<TrayManager>,
 ) {
+    // 配信セーフ中に録音だけ ON になると、画面は「録音 ON」なのに何も認識されない
+    if enabled && state.panic_mode {
+        emit_toast(ui, "info", "配信セーフモード中は録音できません。先にセーフモードを解除してください");
+        ui.emit_all(&state.status_event());
+        return;
+    }
+    state.auto_listen = false;
     state.listening = enabled;
     if enabled {
         state.sleeping = false;
@@ -1833,6 +1865,147 @@ fn set_listening_state(
         t.update_state(state.tray_state(), state.overlay_visible);
     }
     ui.emit_all(&state.status_event());
+}
+
+/// VoxDrop 自身の実行ファイル名か
+fn is_own_process(name: &str) -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .is_some_and(|own| own.eq_ignore_ascii_case(name))
+}
+
+fn emit_toast(ui: &UiSink, level: &str, message: impl Into<String>) {
+    ui.emit(&BackendEvent::Toast {
+        level: level.into(),
+        message: message.into(),
+    });
+}
+
+/// 録音ボタン・ホットキー・トレイの共通処理
+fn toggle_listening(
+    state: &mut AppState,
+    audio_ctrl: &AudioController,
+    sound: &SoundPlayer,
+    ui: &UiSink,
+    tray: &Option<TrayManager>,
+) {
+    let next = !state.listening;
+    state.ptt_active = false;
+    if !next {
+        abort_voice_tasks(state, ui, "録音を止めたため中止しました");
+    }
+    set_listening_state(next, true, state, audio_ctrl, sound, ui, tray);
+}
+
+/// 測定や登録のために録音を ON にする。元が OFF なら finish_temporary_listening で戻す。
+/// 録音できる状態になれば true
+fn begin_temporary_listening(
+    play_sound: bool,
+    state: &mut AppState,
+    audio_ctrl: &AudioController,
+    sound: &SoundPlayer,
+    ui: &UiSink,
+    tray: &Option<TrayManager>,
+) -> bool {
+    if !state.listening {
+        set_listening_state(true, play_sound, state, audio_ctrl, sound, ui, tray);
+        state.auto_listen = state.listening;
+    }
+    state.listening
+}
+
+fn finish_temporary_listening(
+    state: &mut AppState,
+    audio_ctrl: &AudioController,
+    sound: &SoundPlayer,
+    ui: &UiSink,
+    tray: &Option<TrayManager>,
+) {
+    if state.auto_listen && !state.calibration_wizard_active && !state.speaker_enroll_active {
+        set_listening_state(false, true, state, audio_ctrl, sound, ui, tray);
+    }
+}
+
+/// 途中の滑舌診断・声紋登録をやめる（残しておくと、次の普通の発話が診断に使われて送信されない）
+fn abort_voice_tasks(state: &mut AppState, ui: &UiSink, reason: &str) {
+    if state.calibration_wizard_active {
+        state.calibration_wizard_active = false;
+        ui.emit(&BackendEvent::TaskFailed {
+            task: "calibration".into(),
+        });
+        emit_toast(ui, "info", format!("滑舌診断: {}", reason));
+    }
+    if state.speaker_enroll_active {
+        state.speaker_enroll_active = false;
+        state.speaker_enroll_buf.clear();
+        let ev = state.speaker_profile_status(true, format!("声紋登録: {}", reason));
+        ui.emit(&ev);
+        emit_toast(ui, "info", format!("声紋登録: {}", reason));
+    }
+}
+
+/// ミニ HUD の表示切替（ボタン・ホットキー・トレイ共通）
+fn toggle_overlay(
+    state: &mut AppState,
+    ui: &UiSink,
+    host: &dyn WindowHost,
+    tray: &Option<TrayManager>,
+) {
+    if state.panic_mode {
+        emit_toast(ui, "info", "配信セーフモード中はミニHUDを表示できません。先にセーフモードを解除してください");
+        return;
+    }
+    state.overlay_visible = !state.overlay_visible;
+    state.config.overlay.enabled = state.overlay_visible;
+    host.set_overlay_visible(state.overlay_visible);
+    let _ = state.config.save_to(&state.config_path);
+    if let Some(ref t) = tray {
+        t.update_state(state.tray_state(), state.overlay_visible);
+    }
+    ui.emit_all(&state.status_event());
+}
+
+/// ベンチマークを始めてよいか（発話が無い・ほかのベンチマークが実行中なら理由を出して false）
+fn begin_bench(kind: &'static str, state: &mut AppState, ui: &UiSink) -> bool {
+    let reason = if state.bench_running.is_some() {
+        "ほかのベンチマークを実行中です。終わってからもう一度押してください"
+    } else if state.bench_cases.is_empty() {
+        "ベンチマーク用に保存された発話がありません。音声診断の一覧から保存してください"
+    } else {
+        state.bench_running = Some(kind);
+        return true;
+    };
+    emit_toast(ui, "error", reason);
+    if state.bench_running != Some(kind) {
+        ui.emit(&BackendEvent::TaskFailed { task: kind.into() });
+    }
+    false
+}
+
+/// ダウンロード中のモデル。同じファイルへの二重の書き込みを防ぐ
+static ACTIVE_DOWNLOADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct DownloadGuard(String);
+
+impl DownloadGuard {
+    fn acquire(key: &str) -> Option<Self> {
+        let mut active = ACTIVE_DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        if active.iter().any(|k| k == key) {
+            return None;
+        }
+        active.push(key.to_string());
+        Some(Self(key.to_string()))
+    }
+}
+
+impl Drop for DownloadGuard {
+    fn drop(&mut self) {
+        ACTIVE_DOWNLOADS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k| k != &self.0);
+    }
 }
 
 fn toggle_panic_safe_mode(
@@ -1861,7 +2034,17 @@ fn toggle_panic_safe_mode(
             sound_player,
             "パニックセーフモード発動",
         );
+        abort_voice_tasks(state, ui, "配信セーフモードを ON にしたため中止しました");
+        if state.pending_confirm.take().is_some() {
+            clear_confirmation_ui(ui);
+        }
         state.draft_segments.clear();
+        // 中身だけ消すと、画面の下書き欄に文が残って見えたままになる
+        ui.emit_all(&BackendEvent::TranscriptUpdate {
+            text: String::new(),
+            draft: String::new(),
+            is_final: true,
+        });
         tts_ctrl.stop_and_clear();
         state.overlay_visible = false;
         host.set_overlay_visible(false);
@@ -3612,6 +3795,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         t.update_state(state.tray_state(), state.overlay_visible);
     }
 
+    // PC の起動直後はタスクバーがまだ無く、アイコンを作れないことがある。2秒おきに1分ほど試す
+    let tray_retry_proxy = proxy.clone();
+    if tray.is_none() {
+        let p = proxy.clone();
+        thread::spawn(move || {
+            for n in 1..=30 {
+                thread::sleep(Duration::from_secs(2));
+                let _ = p.send_event(UserEvent::RetryTray { last: n == 30 });
+            }
+        });
+    }
+
     let mut pending_boot_warnings = initial_hk_warnings;
 
     let mut shutting_down = false;
@@ -3682,6 +3877,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             UserEvent::OverlayCloseRequested => {
                 host.set_overlay_visible(false);
                 state.overlay_visible = false;
+                if let Some(ref t) = tray {
+                    t.update_state(state.tray_state(), state.overlay_visible);
+                }
+                ui.emit_all(&state.status_event());
+            }
+            UserEvent::RetryTray { last } => {
+                if tray.is_none() && !shutting_down {
+                    let p = tray_retry_proxy.clone();
+                    match TrayManager::new(move |action| {
+                        let _ = p.send_event(UserEvent::Tray(action));
+                    }) {
+                        Ok(t) => {
+                            t.update_state(state.tray_state(), state.overlay_visible);
+                            tray = Some(t);
+                        }
+                        // トレイも窓も無いと操作できなくなるので、窓を出す
+                        Err(_) if last && !host.main_visible() => {
+                            host.set_main_visible(true);
+                            host.focus_main();
+                        }
+                        Err(_) => {}
+                    }
+                }
             }
             UserEvent::OverlayMoved { x, y } => {
                 state.config.overlay.x = x;
@@ -3777,6 +3995,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     state.config.vad.threshold = (threshold * 1000.0).round() / 1000.0;
                     state.config.vad.auto_adjust = true;
                     let _ = state.config.save_to(&state.config_path);
+                    finish_temporary_listening(&mut state, &audio_ctrl, &sound_player, &ui, &tray);
                     ui.emit(
                         &BackendEvent::ConfigLoaded {
                             config: state.config.clone(),
@@ -3865,6 +4084,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let enroll_samples = std::mem::take(&mut state.speaker_enroll_buf);
                         state.speaker_enroll_active = false;
                         state.recognizing = false;
+                        finish_temporary_listening(&mut state, &audio_ctrl, &sound_player, &ui, &tray);
                         let stt_cfg = state.config.stt.clone();
                         let rt = state.runtime_dir.clone();
                         let model_file = state.config.stt.accuracy.speaker_model_file.clone();
@@ -3961,6 +4181,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 AudioEvent::DeviceSwitched { from, to } => {
                     state.config.audio_device = Some(to.clone());
                     let _ = state.config.save_to(&state.config_path);
+                    // 画面にも知らせる（知らせないと、次の設定保存で元のマイクに戻ってしまう）
+                    ui.emit(
+                        &BackendEvent::AudioDevices {
+                            devices: list_input_devices(),
+                            selected: state.config.audio_device.clone(),
+                        },
+                    );
                     ui.emit(
                         &BackendEvent::Toast {
                             level: "info".into(),
@@ -3981,6 +4208,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 AudioEvent::Error(err) => {
+                    abort_voice_tasks(&mut state, &ui, "マイクのエラーで中止しました");
+                    state.auto_listen = false;
                     state.listening = false;
                     state.recognizing = false;
                     state.ptt_active = false;
@@ -4124,6 +4353,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let trimmed = raw.trim().to_string();
                         if state.calibration_wizard_active {
                             state.calibration_wizard_active = false;
+                            finish_temporary_listening(&mut state, &audio_ctrl, &sound_player, &ui, &tray);
                             let tempo = crate::audio::enhance::estimate_speech_tempo_score(&samples_16k);
                             let hw = gpu_diag::detect_hardware_profile(state.runtime_dir.as_deref());
                             let rec_vad = if peak_dbfs < -24.0 { 0.007 } else if peak_dbfs < -14.0 { 0.010 } else { 0.012 };
@@ -4187,6 +4417,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                     Err(err) => {
+                        abort_voice_tasks(&mut state, &ui, "認識に失敗したため中止しました");
+                        finish_temporary_listening(&mut state, &audio_ctrl, &sound_player, &ui, &tray);
                         state.push_diagnostic(
                             samples_16k,
                             duration_sec,
@@ -4213,7 +4445,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
+            UserEvent::BenchSuiteDone {
+                results,
+                avg_similarity,
+            } => {
+                state.bench_running = None;
+                if results.is_empty() {
+                    ui.emit(&BackendEvent::TaskFailed { task: "bench".into() });
+                    emit_toast(&ui, "error", "保存された発話のWAVを読み込めませんでした");
+                } else {
+                    ui.emit(
+                        &BackendEvent::BenchmarkSuiteResult {
+                            results,
+                            avg_similarity,
+                        },
+                    );
+                }
+            }
+            UserEvent::AutoTunerDone(res) => {
+                state.bench_running = None;
+                match res {
+                    Ok(proposal) => ui.emit(&BackendEvent::AutoTunerResult { proposal }),
+                    Err(err) => {
+                        ui.emit(&BackendEvent::TaskFailed { task: "tuner".into() });
+                        emit_toast(&ui, "error", err);
+                    }
+                }
+            }
             UserEvent::ThreeStageBenchDone(report) => {
+                state.bench_running = None;
                 ui.emit(&BackendEvent::ThreeStageBenchmarkResult { report });
             }
             UserEvent::SpeakerEnrollDone(res) => match res {
@@ -4555,6 +4815,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } => {
                 state.active_process = process.clone();
                 state.target_active = target_active;
+                if !process.is_empty() && !is_own_process(&process) {
+                    state.last_external_process = process.clone();
+                }
                 let prev_profile = state.active_game_profile_id.clone();
                 if let Some(matched) =
                     find_matching_game_profile(&process, &state.config.game_profiles)
@@ -4584,9 +4847,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             );
                         }
                     } else {
-                        host.set_overlay_position(
-                            state.config.overlay.x as f64,
-                            state.config.overlay.y as f64,
+                        host.restore_overlay_position(
+                            state.config.overlay.x,
+                            state.config.overlay.y,
                         );
                         ui.emit_overlay(
                             &BackendEvent::OverlayStyle {
@@ -5010,21 +5273,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             UserEvent::Hotkey(hk_action) => match hk_action {
                 HotkeyAction::ToggleListening => {
-                    let next = !state.listening;
-                    state.ptt_active = false;
-                    set_listening_state(
-                        next,
-                        true,
-                        &mut state,
-                        &audio_ctrl,
-                        &sound_player,
-                        &ui,
-                        &tray,
-                    );
+                    toggle_listening(&mut state, &audio_ctrl, &sound_player, &ui, &tray);
                 }
                 HotkeyAction::PushToTalkDown => {
                     if !state.ptt_active {
-                        state.listening_before_ptt = state.listening;
+                        state.listening_before_ptt = state.listening && !state.auto_listen;
                         state.ptt_active = true;
                         set_listening_state(
                             true,
@@ -5074,13 +5327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 HotkeyAction::ToggleOverlay => {
-                    state.overlay_visible = !state.overlay_visible;
-                    state.config.overlay.enabled = state.overlay_visible;
-                    host.set_overlay_visible(state.overlay_visible);
-                    if let Some(ref t) = tray {
-                        t.update_state(state.tray_state(), state.overlay_visible);
-                    }
-                    ui.emit_all(&state.status_event());
+                    toggle_overlay(&mut state, &ui, host, &tray);
                 }
                 HotkeyAction::TogglePanicSafeMode => {
                     toggle_panic_safe_mode(
@@ -5096,26 +5343,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             UserEvent::Tray(action) => match action {
                 TrayAction::ToggleListening => {
-                    let next = !state.listening;
-                    state.ptt_active = false;
-                    set_listening_state(
-                        next,
-                        true,
-                        &mut state,
-                        &audio_ctrl,
-                        &sound_player,
-                        &ui,
-                        &tray,
-                    );
+                    toggle_listening(&mut state, &audio_ctrl, &sound_player, &ui, &tray);
                 }
                 TrayAction::ToggleOverlay => {
-                    state.overlay_visible = !state.overlay_visible;
-                    state.config.overlay.enabled = state.overlay_visible;
-                    host.set_overlay_visible(state.overlay_visible);
-                    if let Some(ref t) = tray {
-                        t.update_state(state.tray_state(), state.overlay_visible);
-                    }
-                    ui.emit_all(&state.status_event());
+                    toggle_overlay(&mut state, &ui, host, &tray);
                 }
                 TrayAction::TogglePanicSafeMode => {
                     toggle_panic_safe_mode(
@@ -5213,8 +5444,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     != config.discord_tts.voicevox.exe_path
                                 || state.config.discord_tts.voicevox.base_url
                                     != config.discord_tts.voicevox.base_url);
+                        // ミニ HUD の位置は本体だけが知っている（画面の控えは古い）
+                        let overlay_pos = (state.config.overlay.x, state.config.overlay.y);
                         state.config = config;
-                        state.overlay_visible = state.config.overlay.enabled;
+                        (state.config.overlay.x, state.config.overlay.y) = overlay_pos;
+                        // 配信セーフ中は、設定を保存してもミニ HUD を出さない
+                        state.overlay_visible = state.config.overlay.enabled && !state.panic_mode;
                         host.set_overlay_visible(state.overlay_visible);
                         host.set_overlay_click_through(state.config.overlay.click_through);
                         ui.emit_overlay(
@@ -5337,11 +5572,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 ui.emit(
                                     &BackendEvent::ConfigSaved {
                                         ok: true,
-                                        message: Some("設定を保存しました".into()),
+                                        message: Some(
+                                            state
+                                                .pending_save_message
+                                                .take()
+                                                .unwrap_or_else(|| "設定を保存しました".into()),
+                                        ),
                                     },
                                 );
                             }
                             Err(err) => {
+                                state.pending_save_message = None;
                                 ui.emit(
                                     &BackendEvent::ConfigSaved {
                                         ok: false,
@@ -5402,6 +5643,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     &sound_player,
                                     &proxy,
                                 );
+                            } else {
+                                emit_toast(&ui, "error", "宛先が見つかりません。登録し直してください");
                             }
                         }
                         _ => {
@@ -5421,6 +5664,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 state.config.discord_targets.navigate_delay_ms,
                                 proxy.clone(),
                             );
+                        } else {
+                            emit_toast(&ui, "error", "宛先が見つかりません。登録し直してください");
                         }
                     }
                     ClientCommand::ScanDiscordUi => {
@@ -5502,17 +5747,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         });
                     }
                     ClientCommand::ToggleListening => {
-                        let next = !state.listening;
-                        state.ptt_active = false;
-                        set_listening_state(
-                            next,
-                            true,
-                            &mut state,
-                            &audio_ctrl,
-                            &sound_player,
-                            &ui,
-                            &tray,
-                        );
+                        toggle_listening(&mut state, &audio_ctrl, &sound_player, &ui, &tray);
                     }
                     ClientCommand::SetInputMode { mode } => {
                         state.config.input_mode = mode;
@@ -5531,6 +5766,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     ClientCommand::ClearDraft => {
                         state.draft_segments.clear();
+                        if state.pending_confirm.take().is_some() {
+                            clear_confirmation_ui(&ui);
+                        }
                         sound_player.play(SoundKind::Cancel, &state.config.sound);
                         ui.emit_all(
                             &BackendEvent::TranscriptUpdate {
@@ -5595,16 +5833,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     ClientCommand::CalibrateVad => {
-                        if !state.listening {
-                            set_listening_state(
-                                true,
-                                false,
-                                &mut state,
-                                &audio_ctrl,
-                                &sound_player,
-                                &ui,
-                                &tray,
-                            );
+                        if !begin_temporary_listening(
+                            false, &mut state, &audio_ctrl, &sound_player, &ui, &tray,
+                        ) {
+                            return;
                         }
                         audio_ctrl.calibrate_noise(2000);
                         ui.emit(
@@ -5625,19 +5857,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                     ClientCommand::GetActiveWindow => {
-                        let (allowed, proc_name) = automation::check_target(&state.config.guard);
-                        state.active_process = proc_name.clone();
-                        state.target_active = allowed;
+                        let (mut allowed, mut proc_name) =
+                            automation::check_target(&state.config.guard);
+                        // ボタンを押した時点で最前面は必ず VoxDrop になるので、直前の画面を答える
+                        let previous = is_own_process(&proc_name)
+                            && !state.last_external_process.is_empty();
+                        if previous {
+                            proc_name = state.last_external_process.clone();
+                            allowed = automation::window::is_process_allowed(
+                                &proc_name,
+                                &state.config.guard.allowed_processes,
+                                state.config.guard.enabled,
+                            );
+                        } else {
+                            state.active_process = proc_name.clone();
+                            state.target_active = allowed;
+                        }
                         ui.emit_all(&state.status_event());
-                        ui.emit(
-                            &BackendEvent::Toast {
-                                level: if allowed { "ok" } else { "info" }.into(),
-                                message: format!(
-                                    "最前面プロセス: {} ({})",
-                                    if proc_name.is_empty() { "不明" } else { &proc_name },
-                                    if allowed { "許可対象" } else { "ガード対象外" }
-                                ),
-                            },
+                        emit_toast(
+                            &ui,
+                            if allowed { "ok" } else { "info" },
+                            format!(
+                                "{}: {} ({})",
+                                if previous { "直前の最前面プロセス" } else { "最前面プロセス" },
+                                if proc_name.is_empty() { "不明" } else { &proc_name },
+                                if allowed { "許可対象" } else { "ガード対象外" }
+                            ),
                         );
                     }
                     ClientCommand::TestPaste {
@@ -5830,6 +6075,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     result: res,
                                 });
                             });
+                        } else {
+                            ui.emit(
+                                &BackendEvent::AbCompareResult {
+                                    id,
+                                    ok: false,
+                                    engine_label: engine,
+                                    device_name: String::new(),
+                                    infer_ms: 0,
+                                    rtf: 0.0,
+                                    text: String::new(),
+                                    error: Some("音声データが残っていません".into()),
+                                },
+                            );
+                            emit_toast(&ui, "error", "この発話の音声はもう残っていません（保存されるのは直近5件です）");
                         }
                     }
                     ClientCommand::ClearDiagnostics => {
@@ -5894,13 +6153,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         custom_url,
                         custom_filename,
                     } => {
-                        spawn_model_download(
+                        if !spawn_model_download(
                             model_id,
                             custom_url,
                             custom_filename,
                             &state,
                             proxy.clone(),
-                        );
+                        ) {
+                            emit_toast(&ui, "info", "このモデルはすでにダウンロード中です");
+                        }
                     }
                     ClientCommand::TestHttpAsr { base_url } => {
                         let mut cfg = state.config.stt.http_asr.clone();
@@ -6142,7 +6403,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         &proxy,
                                     );
                                 }
-                            } else {
+                            } else if let Some(bundle_guard) =
+                                DownloadGuard::acquire(&format!("bundle:{}", bundle_id))
+                            {
                                 ui.emit(
                                     &BackendEvent::Toast {
                                         level: "info".into(),
@@ -6154,7 +6417,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     },
                                 );
                                 thread::spawn(move || {
+                                    let _bundle_guard = bundle_guard;
                                     for mid in to_download {
+                                        // 個別のボタンですでに取得中のものは二重に取らない
+                                        let Some(_guard) = DownloadGuard::acquire(&format!("{}|", mid))
+                                        else {
+                                            continue;
+                                        };
                                         let dest_dir = if mid.starts_with("haas-ja-v1.5-")
                                             && m_dir == stt::local::shared_models_dir()
                                         {
@@ -6201,7 +6470,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                     }
                                 });
+                            } else {
+                                emit_toast(&ui, "info", "このセットはすでにダウンロード中です");
                             }
+                        } else {
+                            emit_toast(&ui, "error", format!("推奨セットが見つかりません: {}", bundle_id));
                         }
                     }
                     ClientCommand::ApplyModelAutoPreset { model_id } => {
@@ -6245,6 +6518,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     message: "プリセット自動適用前の設定へ戻しました".into(),
                                 },
                             );
+                        } else {
+                            emit_toast(&ui, "info", "元に戻せる変更がありません（すでに戻したか、アプリを再起動しています）");
                         }
                     }
                     ClientCommand::CleanupUnusedModels => {
@@ -6261,35 +6536,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             &hw,
                             &state.model_health_map,
                         );
+                        // 共有フォルダのモデルは SERAPHIM PULSE など他のアプリも使う。
+                        // VoxDrop が使っていないだけで、まとめて消してはいけない
+                        let own_dirs = stt::local::without_shared_dirs(&m_dirs);
                         let mut freed_total = 0u64;
                         let mut del_count = 0usize;
+                        let mut kept_count = 0usize;
                         for item in items {
                             if item.can_delete && !item.in_use {
-                                if let Ok(f) = stt::catalog::delete_model_from_disk_in_dirs(&m_dirs, &data_dir, &item.id) {
-                                    freed_total = freed_total.saturating_add(f);
-                                    del_count += 1;
+                                match stt::catalog::delete_model_from_disk_in_dirs(&own_dirs, &data_dir, &item.id) {
+                                    Ok(f) => {
+                                        freed_total = freed_total.saturating_add(f);
+                                        del_count += 1;
+                                    }
+                                    Err(_) => kept_count += 1,
                                 }
                             }
                         }
+                        let kept_note = if kept_count > 0 {
+                            format!(
+                                "（他のアプリと共有・使用中などの {}件 は残しました。不要なら個別に削除できます）",
+                                kept_count
+                            )
+                        } else {
+                            String::new()
+                        };
                         emit_catalog_inventory(&state, &ui);
                         ui.emit(
                             &BackendEvent::Toast {
                                 level: "ok".into(),
                                 message: if del_count > 0 {
                                     format!(
-                                        "未使用モデル {}件を削除し、{} を解放しました",
+                                        "未使用モデル {}件を削除し、{} を解放しました{}",
                                         del_count,
-                                        stt::catalog::format_bytes(freed_total)
+                                        stt::catalog::format_bytes(freed_total),
+                                        kept_note
                                     )
                                 } else {
-                                    "削除対象の未使用モデルはありません".into()
+                                    format!("削除対象の未使用モデルはありません{}", kept_note)
                                 },
                             },
                         );
                     }
                     ClientCommand::DeleteModel { model_id } => {
+                        let data_dir = state.data_dir();
                         // Safe unload BEFORE deleting files on Windows (Section 3.0 & 6.2)!
-                        let deleted_was_llm = model_id.contains("llm")
+                        // 削除に失敗したら設定を元へ戻すための控え
+                        let config_before = state.config.clone();
+                        // 使っていない LLM を消しただけで、いまの補正まで止めない
+                        let deleted_was_llm = model_id == "llama-server-vulkan"
+                            || stt::catalog::is_selected_llm_entry(&model_id, &state.config)
                             || state
                                 .config
                                 .stt
@@ -6315,7 +6611,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if deleted_was_llm {
                             stt::llm_corrector::stop_llm_server_if_started_by_us();
                             state.config.stt.accuracy.llm.enabled = false;
-                            state.config.stt.accuracy.llm.model_file.clear();
+                            // 実行役（llama-server）だけを消したときは、選んだモデル名は残す
+                            if model_id != "llama-server-vulkan" {
+                                state.config.stt.accuracy.llm.model_file.clear();
+                            }
                         }
                         if deleted_was_vad_nc {
                             if state.config.noise_cancel.vad_engine_name() == model_id {
@@ -6331,6 +6630,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 || model_id == format!("custom:{}", state.config.stt.model_file)
                                 || (model_id == "whisper-large-v3-q8"
                                     && state.config.stt.model_file.contains("large-v3-q8")))
+                        {
+                            state.config.stt.model_file.clear();
+                            state.config.stt.engine = "auto".into();
+                        }
+                        if model_id.starts_with("whisper-")
+                            && !state.config.stt.model_file.is_empty()
+                            && stt::catalog::is_model_in_use(&data_dir, &model_id, &state.config)
                         {
                             state.config.stt.model_file.clear();
                             state.config.stt.engine = "auto".into();
@@ -6353,7 +6659,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             &state.config.stt.model_dir,
                             state.runtime_dir.as_deref(),
                         );
-                        let data_dir = state.data_dir();
                         match stt::catalog::delete_model_from_disk_in_dirs(&m_dirs, &data_dir, &model_id) {
                             Ok(freed) => {
                                 let _ = state.config.save_to(&state.config_path);
@@ -6383,6 +6688,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 );
                             }
                             Err(err) => {
+                                state.config = config_before;
+                                audio_ctrl.update_noise_cancel(state.config.noise_cancel.clone());
+                                let llm = state.config.stt.accuracy.llm.clone();
+                                if deleted_was_llm && llm.enabled && llm.auto_launch {
+                                    let scfg = state.config.stt.clone();
+                                    let rt_dir = state.runtime_dir.clone();
+                                    thread::spawn(move || {
+                                        let _ = stt::llm_corrector::ensure_llm_server_running_with_dirs(
+                                            &llm,
+                                            &scfg,
+                                            rt_dir.as_deref(),
+                                        );
+                                    });
+                                }
                                 spawn_stt_loader(
                                     state.config.stt.clone(),
                                     state.runtime_dir.clone(),
@@ -6491,6 +6810,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     },
                                 ),
                             }
+                        } else {
+                            emit_toast(&ui, "error", "この発話の音声はもう残っていません（保存されるのは直近5件です）");
                         }
                     }
                     ClientCommand::DeleteBenchmarkCase { id } => {
@@ -6506,6 +6827,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     ClientCommand::RunBenchmarkSuite => {
+                        if !begin_bench("bench", &mut state, &ui) {
+                            return;
+                        }
                         let cases = state.bench_cases.clone();
                         let stt_cfg = state.config.stt.clone();
                         let rt = state.runtime_dir.clone();
@@ -6522,15 +6846,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             beam_size: stt_cfg.accuracy.beam_size,
                             temperature_fallback: stt_cfg.accuracy.temperature_fallback,
                         };
-                        let mut results = Vec::new();
-                        let eng = stt::create_engine(&stt_cfg, rt.as_deref());
-                        let mut sum_sim = 0.0f32;
-                        for c in &cases {
-                            if let Ok(s) = stats::read_f32_wav_16k(std::path::Path::new(&c.wav_path)) {
+                        let p = proxy.clone();
+                        thread::spawn(move || {
+                            let mut results = Vec::new();
+                            let eng = stt::create_engine(&stt_cfg, rt.as_deref());
+                            let mut sum_sim = 0.0f32;
+                            for c in &cases {
+                                let Ok(s) =
+                                    stats::read_f32_wav_16k(std::path::Path::new(&c.wav_path))
+                                else {
+                                    continue;
+                                };
                                 let t0 = Instant::now();
                                 let actual = eng.transcribe_with_context(&s, &ctx).unwrap_or_default();
                                 let ms = t0.elapsed().as_millis() as u64;
-                                let sim = processor::phonetic::phonetic_similarity(&actual, &c.expected_text);
+                                let sim = processor::phonetic::phonetic_similarity(
+                                    &actual,
+                                    &c.expected_text,
+                                );
                                 sum_sim += sim;
                                 results.push(stats::BenchmarkCaseResult {
                                     id: c.id.clone(),
@@ -6541,16 +6874,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     infer_ms: ms,
                                 });
                             }
-                        }
-                        let avg = if results.is_empty() { 0.0 } else { sum_sim / results.len() as f32 };
-                        ui.emit(
-                            &BackendEvent::BenchmarkSuiteResult {
+                            let avg_similarity = if results.is_empty() {
+                                0.0
+                            } else {
+                                sum_sim / results.len() as f32
+                            };
+                            let _ = p.send_event(UserEvent::BenchSuiteDone {
                                 results,
-                                avg_similarity: avg,
-                            },
-                        );
+                                avg_similarity,
+                            });
+                        });
                     }
                     ClientCommand::RunThreeStageBenchmark => {
+                        if !begin_bench("bench3", &mut state, &ui) {
+                            return;
+                        }
                         let cases = state.bench_cases.clone();
                         let stt_cfg = state.config.stt.clone();
                         let nc_cfg = state.config.noise_cancel.clone();
@@ -6698,7 +7036,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         });
                     }
                     ClientCommand::RunAutoTuner => {
-                        let eng = stt::create_engine(&state.config.stt, state.runtime_dir.as_deref());
+                        if !begin_bench("tuner", &mut state, &ui) {
+                            return;
+                        }
                         let ctx = TranscribeContext {
                             language: state.config.stt.language.clone(),
                             hotwords_prompt: None,
@@ -6712,30 +7052,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             beam_size: state.config.stt.accuracy.beam_size,
                             temperature_fallback: state.config.stt.accuracy.temperature_fallback,
                         };
-                        let den_opt = stt::local::discover_stt_denoiser(
-                            state.config.noise_cancel.stt_engine,
-                            &state.config.stt,
-                            state.runtime_dir.as_deref(),
-                            state.config.noise_cancel.dpdfnet_attenuation_limit_db,
-                        );
-                        match stats::run_auto_parameter_tuner(
-                            &state.bench_cases,
-                            eng.as_ref(),
-                            &ctx,
-                            den_opt.as_deref(),
-                        ) {
-                            Ok(proposal) => {
-                                ui.emit(&BackendEvent::AutoTunerResult { proposal });
-                            }
-                            Err(err) => {
-                                ui.emit(
-                                    &BackendEvent::Toast {
-                                        level: "error".into(),
-                                        message: err,
-                                    },
-                                );
-                            }
-                        }
+                        let cases = state.bench_cases.clone();
+                        let stt_cfg = state.config.stt.clone();
+                        let noise_engine = state.config.noise_cancel.stt_engine;
+                        let limit_db = state.config.noise_cancel.dpdfnet_attenuation_limit_db;
+                        let rt = state.runtime_dir.clone();
+                        let p = proxy.clone();
+                        thread::spawn(move || {
+                            let eng = stt::create_engine(&stt_cfg, rt.as_deref());
+                            let den_opt = stt::local::discover_stt_denoiser(
+                                noise_engine,
+                                &stt_cfg,
+                                rt.as_deref(),
+                                limit_db,
+                            );
+                            let res = stats::run_auto_parameter_tuner(
+                                &cases,
+                                eng.as_ref(),
+                                &ctx,
+                                den_opt.as_deref(),
+                            );
+                            let _ = p.send_event(UserEvent::AutoTunerDone(res));
+                        });
                     }
                     ClientCommand::ApplyAutoTuner {
                         eq_strength,
@@ -6754,6 +7092,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(debox) = room_debox_strength {
                             state.config.noise_cancel.room_debox_strength = debox.clamp(0.0, 1.0);
                         }
+                        audio_ctrl.update_noise_cancel(state.config.noise_cancel.clone());
                         let _ = state.config.save_to(&state.config_path);
                         ui.emit(
                             &BackendEvent::ConfigLoaded {
@@ -6881,18 +7220,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             );
                         } else {
                             state.speaker_enroll_buf.clear();
-                            state.speaker_enroll_active = true;
-                            if !state.listening {
-                                set_listening_state(
-                                    true,
-                                    true,
-                                    &mut state,
-                                    &audio_ctrl,
-                                    &sound_player,
-                                    &ui,
-                                    &tray,
-                                );
+                            if !begin_temporary_listening(
+                                true, &mut state, &audio_ctrl, &sound_player, &ui, &tray,
+                            ) {
+                                return;
                             }
+                            state.speaker_enroll_active = true;
                             let ev = state.speaker_profile_status(
                                 true,
                                 "声紋登録開始: 普段の声で5秒ほど話してください…".into(),
@@ -6909,6 +7242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ClientCommand::ClearSpeakerProfile => {
                         state.speaker_enroll_active = false;
                         state.speaker_enroll_buf.clear();
+                        finish_temporary_listening(&mut state, &audio_ctrl, &sound_player, &ui, &tray);
                         state.speaker_profile = None;
                         audio::speaker_id::SpeakerProfile::remove_file(&state.speaker_profile_path);
                         let model_ok = stt::local::discover_speaker_extractor(
@@ -6978,18 +7312,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                     ClientCommand::StartCalibrationWizard => {
-                        state.calibration_wizard_active = true;
-                        if !state.listening {
-                            set_listening_state(
-                                true,
-                                true,
-                                &mut state,
-                                &audio_ctrl,
-                                &sound_player,
-                                &ui,
-                                &tray,
-                            );
+                        if !begin_temporary_listening(
+                            true, &mut state, &audio_ctrl, &sound_player, &ui, &tray,
+                        ) {
+                            ui.emit(&BackendEvent::TaskFailed { task: "calibration".into() });
+                            return;
                         }
+                        state.calibration_wizard_active = true;
                         ui.emit(
                             &BackendEvent::Toast {
                                 level: "info".into(),
@@ -7038,8 +7367,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ClientCommand::ImportBackup { json } => {
                         match stats::import_backup_json(&json) {
                             Ok((new_cfg, new_stats)) => {
-                                state.config = new_cfg;
-                                let _ = state.config.save_to(&state.config_path);
                                 if let Some(ns) = new_stats {
                                     state.stats = ns;
                                     state.stats.save_to(&state.stats_path);
@@ -7049,22 +7376,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         },
                                     );
                                 }
-                                audio_ctrl.update_vad(state.config.vad.clone());
-                                audio_ctrl.update_noise_cancel(state.config.noise_cancel.clone());
-                                state.sync_guard();
-                                ui.emit(
-                                    &BackendEvent::ConfigLoaded {
-                                        config: state.config.clone(),
-                                        config_path: state.config_path.display().to_string(),
-                                    },
-                                );
-                                ui.emit_all(&state.status_event());
-                                ui.emit(
-                                    &BackendEvent::Toast {
-                                        level: "ok".into(),
-                                        message: "バックアップから設定・辞書を復元しました".into(),
-                                    },
-                                );
+                                state.config.overlay.x = new_cfg.overlay.x;
+                                state.config.overlay.y = new_cfg.overlay.y;
+                                host.restore_overlay_position(new_cfg.overlay.x, new_cfg.overlay.y);
+                                state.pending_save_message =
+                                    Some("バックアップから設定・辞書を復元しました".into());
+                                // 反映は通常の保存と同じ道を通す（認識エンジン・ホットキー・マイク・
+                                // 読み上げ・自動起動まで、再起動なしで切り替わる）
+                                let _ = proxy.send_event(UserEvent::Command(
+                                    ClientCommand::SaveConfig { config: new_cfg },
+                                ));
                             }
                             Err(err) => ui.emit(
                                 &BackendEvent::Toast {
@@ -7099,14 +7420,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         });
                     }
                     ClientCommand::ToggleOverlay => {
-                        state.overlay_visible = !state.overlay_visible;
-                        state.config.overlay.enabled = state.overlay_visible;
-                        host.set_overlay_visible(state.overlay_visible);
-                        let _ = state.config.save_to(&state.config_path);
-                        if let Some(ref t) = tray {
-                            t.update_state(state.tray_state(), state.overlay_visible);
-                        }
-                        ui.emit_all(&state.status_event());
+                        toggle_overlay(&mut state, &ui, host, &tray);
                     }
                     ClientCommand::SetOverlayClickThrough { click_through } => {
                         state.config.overlay.click_through = click_through;
@@ -7177,6 +7491,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 let path_str = path.to_string_lossy().into_owned();
                                 state.config.discord_tts.voicevox.exe_path = path_str.clone();
                                 let _ = state.config.save_to(&state.config_path);
+                                tts_ctrl.update_config(state.config.discord_tts.clone());
                                 ui.emit(
                                     &BackendEvent::VoicevoxDetectResult {
                                         found: true,
@@ -7281,7 +7596,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         tts_ctrl.stop_and_clear();
                         ui.emit(
                             &BackendEvent::TtsStatusChanged {
-                                connected: true,
+                                // 接続は確かめていない（true だと「未確認」が「接続OK」に変わる）
+                                connected: false,
                                 speaking: false,
                                 queued: 0,
                                 last_error: None,

@@ -111,8 +111,7 @@ impl WindowHost for GpuiHost {
     fn set_overlay_visible(&self, visible: bool) {
         let hwnd = self.overlay_hwnd.get();
         if visible {
-            let (x, y) = self.overlay_pos.get();
-            win32::show_overlay_at(hwnd, x, y, HUD_W, HUD_H);
+            self.show_overlay();
         } else {
             win32::hide(hwnd);
         }
@@ -121,9 +120,10 @@ impl WindowHost for GpuiHost {
         // tao 版は論理座標で渡していたので、同じく DPI 倍率を掛けて物理座標にする
         let hwnd = self.overlay_hwnd.get();
         let s = win32::scale(hwnd);
-        let pos = ((x * s).round() as i32, (y * s).round() as i32);
-        self.overlay_pos.set(pos);
-        win32::move_overlay(hwnd, pos.0, pos.1);
+        self.move_overlay_to((x * s).round() as i32, (y * s).round() as i32);
+    }
+    fn restore_overlay_position(&self, x: i32, y: i32) {
+        self.move_overlay_to(x, y);
     }
     fn set_overlay_click_through(&self, click_through: bool) {
         win32::set_click_through(self.overlay_hwnd.get(), click_through);
@@ -134,6 +134,31 @@ impl WindowHost for GpuiHost {
 }
 
 impl GpuiHost {
+    /// 覚えている位置に小窓を出す。画面の外なら、見える場所へ寄せる
+    fn show_overlay(&self) {
+        let hwnd = self.overlay_hwnd.get();
+        let (x, y) = self.overlay_pos.get();
+        let (x, y) = self.on_screen(x, y);
+        self.overlay_pos.set((x, y));
+        win32::show_overlay_at(hwnd, x, y, HUD_W, HUD_H);
+    }
+
+    fn move_overlay_to(&self, x: i32, y: i32) {
+        let (x, y) = self.on_screen(x, y);
+        self.overlay_pos.set((x, y));
+        win32::move_overlay(self.overlay_hwnd.get(), x, y);
+    }
+
+    fn on_screen(&self, x: i32, y: i32) -> (i32, i32) {
+        let s = win32::scale(self.overlay_hwnd.get());
+        win32::keep_on_screen(
+            x,
+            y,
+            (HUD_W * s).round() as i32,
+            (HUD_H * s).round() as i32,
+        )
+    }
+
     /// GPUI の窓 API が要る用事をまとめて行う（イベント処理のあと）
     fn flush(&self, cx: &mut gpui_kit::AsyncApp) {
         if self.want_activate_main.replace(false) {
@@ -248,6 +273,7 @@ impl Shell {
                 let hud_host = host.clone();
                 let hud_store = store.clone();
                 let move_tx = ev_tx.clone();
+                let hud_close_tx = ev_tx.clone();
                 let overlay_visible = cfg.overlay_visible;
                 let click_through = cfg.overlay_click_through;
                 gpui_kit::open_window(hud_opts, cx, move |window, cx| {
@@ -255,9 +281,13 @@ impl Shell {
                     hud_host.overlay_hwnd.set(hwnd);
                     win32::set_click_through(hwnd, click_through);
                     if overlay_visible {
-                        let (x, y) = hud_host.overlay_pos.get();
-                        win32::show_overlay_at(hwnd, x, y, HUD_W, HUD_H);
+                        hud_host.show_overlay();
                     }
+                    // Alt+F4 などで窓ごと消えると、再起動するまで二度と出せない。隠すだけにする
+                    window.on_window_should_close(cx, move |_, _| {
+                        let _ = hud_close_tx.try_send(UserEvent::OverlayCloseRequested);
+                        false
+                    });
                     let pos_host = hud_host.clone();
                     let view = cx.new(|cx| overlay::OverlayView::new(hud_store, window, cx));
                     // HUD を動かしたら位置を設定へ（tao 版の WindowEvent::Moved と同じ）
@@ -265,7 +295,9 @@ impl Shell {
                         cx.observe_window_bounds(window, move |_, _, _| {
                             let hwnd = pos_host.overlay_hwnd.get();
                             if let Some((x, y)) = win32::outer_position(hwnd) {
-                                if win32::is_visible(hwnd) && pos_host.overlay_pos.get() != (x, y) {
+                                if win32::is_visible(hwnd)
+                                    && !win32::is_minimized(hwnd)
+                                    && pos_host.overlay_pos.get() != (x, y) {
                                     pos_host.overlay_pos.set((x, y));
                                     let _ = move_tx.try_send(UserEvent::OverlayMoved { x, y });
                                 }

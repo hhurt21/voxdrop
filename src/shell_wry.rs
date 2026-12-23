@@ -40,6 +40,10 @@ impl WindowHost for TaoWindows {
     fn set_overlay_position(&self, x: f64, y: f64) {
         self.overlay.set_outer_position(LogicalPosition::new(x, y));
     }
+    fn restore_overlay_position(&self, x: i32, y: i32) {
+        self.overlay
+            .set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
+    }
     fn set_overlay_click_through(&self, click_through: bool) {
         let _ = self.overlay.set_ignore_cursor_events(click_through);
     }

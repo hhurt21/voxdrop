@@ -255,7 +255,6 @@ fn file_stamp(path: &Path) -> (u64, Option<SystemTime>) {
 
 fn unescape_xml(raw: &str) -> String {
     let mut s = raw
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
@@ -284,7 +283,8 @@ fn unescape_xml(raw: &str) -> String {
         rest = after;
     }
     out.push_str(rest);
-    s = out;
+    // & は最後に戻す。先に戻すと、本文に書かれた「&lt;」まで「<」に変わってしまう
+    s = out.replace("&amp;", "&");
     s
 }
 
@@ -455,6 +455,12 @@ impl WpnWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xml_entities_are_unescaped_only_once() {
+        assert_eq!(unescape_xml("A &amp;amp; B"), "A &amp; B");
+        assert_eq!(unescape_xml("&amp;lt;b&amp;gt; &lt;3 &#33;"), "&lt;b&gt; <3 !");
+    }
 
     /// 実機の wpndatabase.db を使う確認。`tools/fake_discord_toast.ps1` で Discord 名義の偽 DM 通知を出し、
     /// 監視が本文つきで受け取れるかを見る。`cargo test wpn_live -- --ignored --nocapture` で走らせ、

@@ -311,6 +311,10 @@ pub enum BackendEvent {
         created_at: String,
         message: String,
     },
+    /// 途中で終わった処理（"bench" / "bench3" / "tuner" / "calibration"）。「実行中」の表示を消す
+    TaskFailed {
+        task: String,
+    },
     AutoTunerResult {
         proposal: AutoTunerProposal,
     },

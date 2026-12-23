@@ -726,8 +726,14 @@ impl SettingsTab {
             .spawn(async move { win32::pick_json_file(hwnd) });
         cx.spawn(async move |_, cx| {
             let Some(path) = task.await else { return };
-            let Ok(bytes) = std::fs::read(&path) else {
-                return;
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(err) => {
+                    let _ = store.update(cx, |s, cx| {
+                        s.show_toast(format!("ファイルを読み込めませんでした: {err}"), ToastLevel::Error, cx)
+                    });
+                    return;
+                }
             };
             // FileReader.readAsText(file, "utf-8") と同じく、BOM を外し、読めないバイトは置き換える
             let text = String::from_utf8_lossy(&bytes);
@@ -2107,6 +2113,9 @@ impl SettingsTab {
                             move |_, _, cx| {
                                 let u = u_save.read(cx).value().trim().to_string();
                                 if u.is_empty() {
+                                    st_save.update(cx, |s, cx| {
+                                        s.show_toast("URLを入力してください", ToastLevel::Error, cx)
+                                    });
                                     return;
                                 }
                                 let model_id = id_save.clone();

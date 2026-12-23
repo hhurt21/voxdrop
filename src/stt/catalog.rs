@@ -1530,6 +1530,7 @@ pub fn is_entry_in_use(entry: &CatalogManifestEntry, cfg: &AppConfig) -> bool {
     } else {
         String::new()
     };
+    let uses_secondary = cfg.stt.accuracy.ultimate_ensemble || cfg.stt.accuracy.two_pass_rescue;
     match entry.id.as_str() {
         "whisper-large-v3-turbo-q8" => {
             (eng == "whisper-cpp" || (eng == "auto" && !haas_default_active))
@@ -1546,28 +1547,28 @@ pub fn is_entry_in_use(entry: &CatalogManifestEntry, cfg: &AppConfig) -> bool {
         }
         "qwen3-asr-0.6b-int8" => {
             eng == "sherpa-qwen3"
-                || (cfg.stt.accuracy.ultimate_ensemble
+                || (uses_secondary
                     && cfg.stt.accuracy.secondary_engine == "sherpa-qwen3")
         }
         "qwen3-asr-1.7b-gguf" => eng == "local-http",
         "parakeet-ja-int8" => eng == "sherpa-onnx" || mf.contains("parakeet"),
         "haas-ja-v1.5-q4k" => {
             ((eng == "haas-gguf" || haas_default_active) && active_haas_fname.contains("q4"))
-                || (cfg.stt.accuracy.ultimate_ensemble
+                || (uses_secondary
                     && cfg.stt.accuracy.secondary_engine == "haas-gguf"
                     && (mf.is_empty() || mf.contains("q4")))
         }
         "haas-ja-v1.5-q8" => {
             ((eng == "haas-gguf" || haas_default_active) && active_haas_fname.contains("q8"))
-                || (cfg.stt.accuracy.ultimate_ensemble
+                || (uses_secondary
                     && cfg.stt.accuracy.secondary_engine == "haas-gguf"
                     && mf.contains("q8"))
         }
         "llama-server-vulkan" => cfg.stt.accuracy.llm.enabled,
-        "qwen3-0.6b-llm" => cfg.stt.accuracy.llm.enabled && llm_mf.contains("0.6b"),
-        "qwen3-1.7b-llm" => cfg.stt.accuracy.llm.enabled && llm_mf.contains("1.7b"),
-        "qwen3-4b-llm" => cfg.stt.accuracy.llm.enabled && llm_mf.contains("4b"),
-        "qwen3-8b-llm" => cfg.stt.accuracy.llm.enabled && llm_mf.contains("8b"),
+        "qwen3-0.6b-llm" => cfg.stt.accuracy.llm.enabled && llm_mf.contains("qwen3-0.6b"),
+        "qwen3-1.7b-llm" => cfg.stt.accuracy.llm.enabled && llm_mf.contains("qwen3-1.7b"),
+        "qwen3-4b-llm" => cfg.stt.accuracy.llm.enabled && llm_mf.contains("qwen3-4b"),
+        "qwen3-8b-llm" => cfg.stt.accuracy.llm.enabled && llm_mf.contains("qwen3-8b"),
         "dpdfnet-16k" | "dpdfnet4-16k" | "dpdfnet8-16k" => {
             cfg.noise_cancel.vad_engine_name() == "dpdfnet-16k"
                 || cfg.noise_cancel.stt_engine_name() == "dpdfnet-16k"
@@ -1580,9 +1581,35 @@ pub fn is_entry_in_use(entry: &CatalogManifestEntry, cfg: &AppConfig) -> bool {
             cfg.noise_cancel.vad_engine_name() == "gtcrn-16k"
                 || cfg.noise_cancel.stt_engine_name() == "gtcrn-16k"
         }
+        "deepfilternet3" => {
+            cfg.noise_cancel.vad_engine_name() == "deepfilternet3"
+                || cfg.noise_cancel.stt_engine_name() == "deepfilternet3"
+        }
+        "3dspeaker-eres2net-base" => cfg.stt.accuracy.speaker_verify_enabled,
         "silero-vad" | "rnnoise" | "off-hpf" => true,
         _ => false,
     }
+}
+
+/// カタログの ID で「使用中」を調べる
+pub fn is_model_in_use(data_dir: &Path, model_id: &str, cfg: &AppConfig) -> bool {
+    load_merged_catalog(data_dir)
+        .iter()
+        .any(|r| r.entry.id == model_id && is_entry_in_use(&r.entry, cfg))
+}
+
+/// 補正用に選んでいる LLM か（補正が OFF でも、選んであれば true）
+pub fn is_selected_llm_entry(model_id: &str, cfg: &AppConfig) -> bool {
+    let mut on = cfg.clone();
+    on.stt.accuracy.llm.enabled = true;
+    model_id.ends_with("-llm")
+        && is_entry_in_use(
+            &CatalogManifestEntry {
+                id: model_id.to_string(),
+                ..Default::default()
+            },
+            &on,
+        )
 }
 
 #[allow(dead_code)]

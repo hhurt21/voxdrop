@@ -184,6 +184,27 @@ pub fn resolve_model_search_dirs(configured: &str, runtime_dir: Option<&Path>) -
     out
 }
 
+/// ほかのアプリと共有する置き場（とその中）を除いたモデルフォルダ
+pub fn without_shared_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    exclude_under(dirs, &shared_models_dir())
+}
+
+fn exclude_under(dirs: &[PathBuf], root: &Path) -> Vec<PathBuf> {
+    let norm = |p: &Path| {
+        PathBuf::from(
+            fs::canonicalize(p)
+                .unwrap_or_else(|_| p.to_path_buf())
+                .to_string_lossy()
+                .to_ascii_lowercase(),
+        )
+    };
+    let root = norm(root);
+    dirs.iter()
+        .filter(|d| !norm(d).starts_with(&root))
+        .cloned()
+        .collect()
+}
+
 /// Resolves the writable target directory for downloading external models.
 pub fn resolve_download_model_dir(configured: &str, runtime_dir: Option<&Path>) -> PathBuf {
     let trimmed = configured.trim();
@@ -1728,5 +1749,37 @@ Elapsed seconds: 0.12
         assert_eq!(dl, shared_models_dir());
 
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod shared_dir_tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_never_touches_the_shared_folder() {
+        let base = std::env::temp_dir().join(format!("voxdrop_shared_{}", std::process::id()));
+        let own = base.join("own");
+        let shared = base.join("SharedAIModels");
+        fs::create_dir_all(&own).unwrap();
+        fs::create_dir_all(shared.join("llm")).unwrap();
+        let dirs = vec![own.clone(), shared.clone(), base.join("sharedaimodels").join("LLM")];
+        assert_eq!(exclude_under(&dirs, &shared), vec![own]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn llm_and_speaker_models_are_marked_in_use_correctly() {
+        use crate::stt::catalog::{is_entry_in_use, is_selected_llm_entry, CatalogManifestEntry};
+        let entry = |id: &str| CatalogManifestEntry { id: id.into(), ..Default::default() };
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.stt.accuracy.llm.enabled = true;
+        cfg.stt.accuracy.llm.model_file = "gemma-4-E4B-it-Q4_K_M.gguf".into();
+        assert!(!is_selected_llm_entry("qwen3-4b-llm", &cfg));
+        cfg.stt.accuracy.llm.model_file = "Qwen3-4B-Q4_K_M.gguf".into();
+        assert!(is_selected_llm_entry("qwen3-4b-llm", &cfg));
+        assert!(!is_selected_llm_entry("qwen3-1.7b-llm", &cfg));
+        cfg.stt.accuracy.speaker_verify_enabled = true;
+        assert!(is_entry_in_use(&entry("3dspeaker-eres2net-base"), &cfg));
     }
 }

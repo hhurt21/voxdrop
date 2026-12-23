@@ -3,6 +3,9 @@
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -62,6 +65,42 @@ pub fn scale(hwnd: isize) -> f64 {
     } else {
         dpi as f64 / 96.0
     }
+}
+
+/// 窓がどの画面にも（ほぼ）入っていないとき、いちばん近い画面の中へ寄せた位置を返す。
+/// モニターを外したときなどに、小窓が見えない場所へ行ったきりになるのを防ぐ。
+/// 40px 以上見えていれば、わざと端へ寄せたものとして動かさない。
+pub fn keep_on_screen(x: i32, y: i32, w: i32, hgt: i32) -> (i32, i32) {
+    const MIN_SEEN: i32 = 40;
+    let mut seen = RECT {
+        left: x + MIN_SEEN,
+        top: y + MIN_SEEN,
+        right: x + w - MIN_SEEN,
+        bottom: y + hgt - MIN_SEEN,
+    };
+    unsafe {
+        if !MonitorFromRect(&seen, MONITOR_DEFAULTTONULL).is_invalid() {
+            return (x, y);
+        }
+        seen = RECT { left: x, top: y, right: x + w, bottom: y + hgt };
+        let mon = MonitorFromRect(&seen, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return (x, y);
+        }
+        let a = info.rcWork;
+        (
+            x.min(a.right - w).max(a.left),
+            y.min(a.bottom - hgt).max(a.top),
+        )
+    }
+}
+
+pub fn is_minimized(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { IsIconic(h(hwnd)).as_bool() }
 }
 
 /// ミニ HUD を物理座標 (x, y) に、論理サイズ (w, h) で、前面・非アクティブのまま出す

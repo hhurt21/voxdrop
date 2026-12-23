@@ -57,6 +57,8 @@ pub trait WindowHost {
     fn set_overlay_visible(&self, visible: bool);
     /// ミニ HUD の位置（論理座標。ゲーム別プロファイルの位置指定に使う。以前の tao 版と同じ扱い）
     fn set_overlay_position(&self, x: f64, y: f64);
+    /// 設定に覚えた位置へ戻す（物理座標。拡大率は掛けない）
+    fn restore_overlay_position(&self, x: i32, y: i32);
     fn set_overlay_click_through(&self, click_through: bool);
     /// ミニ HUD のドラッグ移動を始める（マウスボタン押下中に呼ばれる）
     fn drag_overlay(&self);

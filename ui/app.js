@@ -3180,7 +3180,7 @@
 
         updateModeButtons(ev.input_mode);
         updateActivationButtons(ev.activation_mode || "vad");
-        $("chkOverlayEnabled").checked = !!ev.overlay_visible;
+        if (!isPanicMode) $("chkOverlayEnabled").checked = !!ev.overlay_visible;
         break;
       }
       case "AudioDevices": {
@@ -3636,6 +3636,20 @@
             b.className = "pill";
           }
           b.title = ev.message || "";
+        }
+        break;
+      }
+      case "TaskFailed": {
+        const boxId = {
+          bench: "benchResultBox",
+          bench3: "threeStageBenchBox",
+          tuner: "autoTunerProposalBox",
+          calibration: "calibrationResultBox",
+        }[ev.task];
+        const box = boxId && $(boxId);
+        if (box) {
+          box.className = "ab-result";
+          box.textContent = "";
         }
         break;
       }

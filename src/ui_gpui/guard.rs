@@ -679,6 +679,7 @@ impl Render for GuardTab {
                 .iter()
                 .enumerate()
                 .map(|(i, gp)| {
+                    let this_del = cx.entity();
                     let sub = format!(
                         "プロセス: {} | 辞書: {}件{}",
                         if gp.process_names.is_empty() {
@@ -758,8 +759,14 @@ impl Render for GuardTab {
                                     "削除",
                                     BtnKind::Danger,
                                     true,
-                                    move |_, _, cx| {
+                                    move |_, window, cx| {
                                         let id = id_del.clone();
+                                        // 編集中のものを消したら入力欄も空にする（「更新保存」で復活してしまう）
+                                        this_del.update(cx, |t, cx| {
+                                            if t.gp_edit_id.as_deref() == Some(id.as_str()) {
+                                                t.gp_reset(window, cx);
+                                            }
+                                        });
                                         s_del.update(cx, |s, cx| {
                                             s.edit_config_and_save(
                                                 |c| c.game_profiles.retain(|p| p.id != id),

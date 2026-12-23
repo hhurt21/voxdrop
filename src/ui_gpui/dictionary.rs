@@ -422,8 +422,14 @@ impl DictionaryTab {
                 .spawn(async move { win32::pick_txt_file(hwnd) })
                 .await;
             let Some(path) = picked else { return };
-            let Ok(bytes) = std::fs::read(&path) else {
-                return;
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(err) => {
+                    let _ = store.update(cx, |s, cx| {
+                        s.show_toast(format!("ファイルを読み込めませんでした: {err}"), ToastLevel::Error, cx)
+                    });
+                    return;
+                }
             };
             let raw_text_b64 = base64_encode(&bytes);
             let _ = store.update(cx, |s, _| {
