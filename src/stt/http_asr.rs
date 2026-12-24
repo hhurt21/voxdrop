@@ -51,7 +51,24 @@ pub(crate) fn parse_url(raw: &str) -> Result<ParsedUrl, String> {
         return Err("HTTP ASR のホスト名が空です".into());
     }
 
-    let (host, port) = if let Some((h, p_str)) = authority.rsplit_once(':') {
+    let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((inner, tail)) = after_bracket.split_once(']') else {
+            return Err("HTTP ASR の IPv6 ホスト指定が不正です".into());
+        };
+        if inner.is_empty() {
+            return Err("HTTP ASR の IPv6 ホスト名が空です".into());
+        }
+        let parsed_port = if let Some(p_str) = tail.strip_prefix(':') {
+            p_str
+                .parse::<u16>()
+                .map_err(|_| format!("HTTP ASR ポート番号が不正です: {}", p_str))?
+        } else if tail.is_empty() {
+            default_port
+        } else {
+            return Err(format!("HTTP ASR のホスト指定が不正です: {}", authority));
+        };
+        (format!("[{}]", inner), parsed_port)
+    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
         let parsed_port = p_str
             .parse::<u16>()
             .map_err(|_| format!("HTTP ASR ポート番号が不正です: {}", p_str))?;
@@ -571,5 +588,18 @@ mod tests {
         assert!(s.contains("filename=\"utterance.wav\""));
         assert!(s.contains("RIFF1234WAVE"));
         assert!(s.ends_with("--B123--\r\n"));
+    }
+
+    #[test]
+    fn parses_ipv6_urls_with_and_without_port() {
+        let bare = parse_url("http://[::1]/v1/audio/transcriptions").unwrap();
+        assert_eq!(bare.host, "[::1]");
+        assert_eq!(bare.port, 80);
+        assert_eq!(bare.base_path, "/v1/audio/transcriptions");
+
+        let with_port = parse_url("https://[::1]:8443/api").unwrap();
+        assert_eq!(with_port.host, "[::1]");
+        assert_eq!(with_port.port, 8443);
+        assert!(with_port.is_https);
     }
 }

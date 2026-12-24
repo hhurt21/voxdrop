@@ -20,6 +20,7 @@ use windows::Win32::Networking::WinHttp::{
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 static OWNED_LLM_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+static LLM_LAUNCH_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct LlmCorrectionRequest<'a> {
     pub primary_text: &'a str,
@@ -515,8 +516,30 @@ pub fn ensure_llm_server_running_with_dirs(
     stt_cfg: &crate::config::SttConfig,
     runtime_dir: Option<&Path>,
 ) -> Result<String, String> {
+    let _launch_guard = LLM_LAUNCH_LOCK.lock().ok();
     if check_llm_health(&cfg.base_url).is_ok() {
         return Ok("ローカルLLMサーバーは既に稼働中です".into());
+    }
+    if let Ok(mut g) = OWNED_LLM_CHILD.lock() {
+        if let Some(ref mut ch) = *g {
+            match ch.try_wait() {
+                Ok(None) => {
+                    // Already launched by us and still starting up — wait briefly instead of spawning a duplicate.
+                    drop(g);
+                    let deadline = Instant::now() + Duration::from_secs(6);
+                    while Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(350));
+                        if check_llm_health(&cfg.base_url).is_ok() {
+                            return Ok("ローカルLLMサーバーを起動し接続を確認しました".into());
+                        }
+                    }
+                    return Ok("ローカルLLMサーバーを起動しました（モデル読込中の可能性があります）".into());
+                }
+                _ => {
+                    *g = None;
+                }
+            }
+        }
     }
     let discovered_exe = crate::stt::local::discover_llama_server_exe(stt_cfg, runtime_dir);
     let exe_path = if !cfg.server_exe_path.trim().is_empty() && Path::new(cfg.server_exe_path.trim()).is_file() {

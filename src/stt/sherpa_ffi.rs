@@ -876,6 +876,9 @@ impl Drop for ResidentSherpaDenoiser {
                 }
                 self.denoiser = ptr::null();
             }
+            if !self.fns.hmodule.0.is_null() {
+                let _ = FreeLibrary(self.fns.hmodule);
+            }
         }
     }
 }
@@ -889,11 +892,18 @@ impl ResidentSherpaDenoiser {
         threads: u32,
     ) -> Result<Self, String> {
         let fns = load_dll_fns(dll_path)?;
-        let create_sd = fns
-            .create_denoiser
-            .ok_or_else(|| "sherpa-onnx-c-api.dll に SpeechDenoiser API がありません".to_string())?;
-        let model_c = CString::new(model_path.to_string_lossy().as_ref())
-            .map_err(|_| "ノイズ抑制モデルパスが不正です".to_string())?;
+        let Some(create_sd) = fns.create_denoiser else {
+            if !fns.hmodule.0.is_null() {
+                unsafe { let _ = FreeLibrary(fns.hmodule); }
+            }
+            return Err("sherpa-onnx-c-api.dll に SpeechDenoiser API がありません".to_string());
+        };
+        let Ok(model_c) = CString::new(model_path.to_string_lossy().as_ref()) else {
+            if !fns.hmodule.0.is_null() {
+                unsafe { let _ = FreeLibrary(fns.hmodule); }
+            }
+            return Err("ノイズ抑制モデルパスが不正です".to_string());
+        };
 
         let mut picked_ptr: *const c_void = ptr::null();
         let mut device_label = String::from("CPU");
@@ -925,6 +935,9 @@ impl ResidentSherpaDenoiser {
         }
 
         if picked_ptr.is_null() {
+            if !fns.hmodule.0.is_null() {
+                unsafe { let _ = FreeLibrary(fns.hmodule); }
+            }
             return Err(format!(
                 "ノイズ抑制モデルの初期化に失敗しました ({}): {}",
                 kind,
@@ -1013,20 +1026,32 @@ impl Drop for ResidentSpeakerExtractor {
                 *g = ptr::null();
             }
         }
+        if !self.fns.hmodule.0.is_null() {
+            unsafe { let _ = FreeLibrary(self.fns.hmodule); }
+        }
     }
 }
 
 impl ResidentSpeakerExtractor {
     pub fn load(dll_path: &Path, model_path: &Path, threads: u32) -> Result<Self, String> {
         let fns = load_dll_fns(dll_path)?;
-        let create_fn = fns.create_spk_ext.ok_or_else(|| {
-            "sherpa-onnx-c-api.dll に SpeakerEmbeddingExtractor API がありません".to_string()
-        })?;
-        let dim_fn = fns.spk_ext_dim.ok_or_else(|| {
-            "sherpa-onnx-c-api.dll に SpeakerEmbeddingExtractorDim がありません".to_string()
-        })?;
-        let model_c = CString::new(model_path.to_string_lossy().as_ref())
-            .map_err(|_| "話者照合モデルパスが不正です".to_string())?;
+        let free_mod = || {
+            if !fns.hmodule.0.is_null() {
+                unsafe { let _ = FreeLibrary(fns.hmodule); }
+            }
+        };
+        let Some(create_fn) = fns.create_spk_ext else {
+            free_mod();
+            return Err("sherpa-onnx-c-api.dll に SpeakerEmbeddingExtractor API がありません".to_string());
+        };
+        let Some(dim_fn) = fns.spk_ext_dim else {
+            free_mod();
+            return Err("sherpa-onnx-c-api.dll に SpeakerEmbeddingExtractorDim がありません".to_string());
+        };
+        let Ok(model_c) = CString::new(model_path.to_string_lossy().as_ref()) else {
+            free_mod();
+            return Err("話者照合モデルパスが不正です".to_string());
+        };
 
         let mut picked: *const c_void = ptr::null();
         let mut dev = String::from("CPU");
@@ -1052,6 +1077,7 @@ impl ResidentSpeakerExtractor {
             }
         }
         if picked.is_null() {
+            free_mod();
             return Err(format!(
                 "話者照合モデルの読み込みに失敗しました: {}",
                 model_path.display()
@@ -1063,6 +1089,7 @@ impl ResidentSpeakerExtractor {
             if let Some(d_fn) = fns.destroy_spk_ext {
                 unsafe { d_fn(picked) };
             }
+            free_mod();
             return Err("話者埋め込み次元数が 0 です".into());
         }
 

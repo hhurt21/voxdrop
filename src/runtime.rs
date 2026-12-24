@@ -50,6 +50,17 @@ pub fn shared_path_for(rel: &str, shared_root: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_safe_relative_bundle_path(rel_path: &str) -> bool {
+    if rel_path.is_empty() || Path::new(rel_path).is_absolute() {
+        return false;
+    }
+    let mut comps = Path::new(rel_path).components().peekable();
+    if comps.peek().is_none() {
+        return false;
+    }
+    comps.all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 fn dest_for(rel: &str, target_dir: &Path, shared_root: &Path) -> PathBuf {
     shared_path_for(rel, shared_root).unwrap_or_else(|| target_dir.join(rel))
 }
@@ -218,8 +229,8 @@ pub fn extract_bundle_from_file(exe_path: &Path, target_dir: &Path) -> Result<Op
         let rel_path = String::from_utf8(path_bytes)
             .map_err(|_| "バンドル内のファイルパスがUTF-8ではありません".to_string())?;
 
-        // Prevent path traversal
-        if rel_path.contains("..") || Path::new(&rel_path).is_absolute() {
+        // Prevent path traversal (including Windows drive-relative prefixes like `C:foo.dll`)
+        if !is_safe_relative_bundle_path(&rel_path) {
             return Err(format!("不正なバンドル内パス: {}", rel_path));
         }
 
@@ -342,5 +353,16 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_drive_relative_and_traversal_bundle_paths() {
+        assert!(is_safe_relative_bundle_path("bin/whisper.dll"));
+        assert!(!is_safe_relative_bundle_path(""));
+        assert!(!is_safe_relative_bundle_path("../evil.dll"));
+        assert!(!is_safe_relative_bundle_path("bin/../../evil.dll"));
+        assert!(!is_safe_relative_bundle_path("C:evil.dll"));
+        assert!(!is_safe_relative_bundle_path("C:\\evil.dll"));
+        assert!(!is_safe_relative_bundle_path("/etc/passwd"));
     }
 }

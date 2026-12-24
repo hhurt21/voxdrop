@@ -117,9 +117,10 @@ impl WindowHost for GpuiHost {
         }
     }
     fn set_overlay_position(&self, x: f64, y: f64) {
-        // tao 版は論理座標で渡していたので、同じく DPI 倍率を掛けて物理座標にする
+        // tao 版は論理座標で渡していたので、対象モニターの DPI 倍率を掛けて物理座標にする
         let hwnd = self.overlay_hwnd.get();
-        let s = win32::scale(hwnd);
+        let s0 = win32::scale(hwnd);
+        let s = win32::scale_at((x * s0).round() as i32, (y * s0).round() as i32, hwnd);
         self.move_overlay_to((x * s).round() as i32, (y * s).round() as i32);
     }
     fn restore_overlay_position(&self, x: i32, y: i32) {
@@ -150,7 +151,7 @@ impl GpuiHost {
     }
 
     fn on_screen(&self, x: i32, y: i32) -> (i32, i32) {
-        let s = win32::scale(self.overlay_hwnd.get());
+        let s = win32::scale_at(x, y, self.overlay_hwnd.get());
         win32::keep_on_screen(
             x,
             y,

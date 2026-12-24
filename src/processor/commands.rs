@@ -550,8 +550,11 @@ pub fn parse_special_voice_action(input: &str) -> Option<SpecialVoiceAction> {
     }
 
     let raw_trimmed = input.trim();
-    for p in ["返信して", "リプライして", "返信"] {
+    for (p, needs_sep) in [("返信して", false), ("リプライして", false), ("返信", true)] {
         if let Some(rest) = raw_trimmed.strip_prefix(p) {
+            if needs_sep && !starts_with_separator(rest) {
+                continue;
+            }
             let body = trim_leading_sep(rest);
             if !body.is_empty() {
                 return Some(SpecialVoiceAction::QuickReplyDm(body.to_string()));
@@ -675,7 +678,6 @@ pub fn parse_voice_command_ex(
             "そうしーして",
             "そっしんして",
             "率進して",
-            "送信",
             "通信って",
             "応戦して",
             "送進して",
@@ -686,11 +688,8 @@ pub fn parse_voice_command_ex(
             "おくって",
             "エンターキー",
             "えんたー",
-            "えんた",
-            "エンタ",
             "エンサー",
             "エンザー",
-            "enter",
         ] {
             candidates.push((VoiceCommand::Send, alias.to_string()));
         }
@@ -733,6 +732,7 @@ pub fn parse_voice_command_ex(
 /// 文の途中や終わりに出てきただけの「削除」などは普通の会話なので、ここでは拾わない。
 /// 続けて言い直したときは、最後の命令を採る。
 fn standalone_short_command(text: &str, cfg: &VoiceCommandsConfig) -> Option<VoiceCommand> {
+    const SEND_SHORT: &[&str] = &["送信", "そうしん", "えんた", "エンタ", "enter"];
     const CLEAR: &[&str] = &["削除", "さくじょ", "削除して", "さくじょして", "全部削除", "全部削除して"];
     const UNDO: &[&str] = &[
         "一つ戻", "ひとつもど", "ひとつ戻", "1つ戻", "一つ戻る", "ひとつ戻る", "ひとつもどる", "1つ戻る",
@@ -745,7 +745,9 @@ fn standalone_short_command(text: &str, cfg: &VoiceCommandsConfig) -> Option<Voi
         }
         let is = |list: &[&str]| list.iter().any(|p| strip_suffix_kana_ci(part, p) == Some(""));
         let said = |list: &[String]| list.iter().any(|p| strip_suffix_kana_ci(part, p.trim()) == Some(""));
-        last = Some(if !cfg.clear_all.is_empty() && (is(CLEAR) || said(&cfg.clear_all)) {
+        last = Some(if !cfg.send.is_empty() && (is(SEND_SHORT) || said(&cfg.send)) {
+            VoiceCommand::Send
+        } else if !cfg.clear_all.is_empty() && (is(CLEAR) || said(&cfg.clear_all)) {
             VoiceCommand::ClearAll
         } else if !cfg.undo.is_empty() && (is(UNDO) || said(&cfg.undo)) {
             VoiceCommand::Undo
@@ -906,7 +908,7 @@ mod tests {
             assert_eq!(got.command, Some(want), "{said}");
             assert_eq!(got.remaining_text, "", "{said}");
         }
-        for talk in ["そのファイルは削除", "明日、削除", "画面が一つ戻る"] {
+        for talk in ["そのファイルは削除", "明日、削除", "画面が一つ戻る", "メールを送信", "テスト送信"] {
             assert_eq!(parse_voice_command(talk, &cfg).command, None, "{talk}");
         }
     }
@@ -1079,6 +1081,13 @@ mod tests {
         assert_eq!(
             parse_special_voice_action("さっき友達がゲームしながら誰かに電話をかけてたみたいで笑ったに電話"),
             None
+        );
+        // Normal sentences starting with "返信" without separator should not auto-reply DM
+        assert_eq!(parse_special_voice_action("返信遅れてごめん"), None);
+        assert_eq!(parse_special_voice_action("返信ありがとうございます"), None);
+        assert_eq!(
+            parse_special_voice_action("返信：今行くね"),
+            Some(SpecialVoiceAction::QuickReplyDm("今行くね".into()))
         );
     }
 }

@@ -287,6 +287,7 @@ impl VadSegmenter {
                 self.utterance.extend_from_slice(stt_chunk);
                 self.speech_samples = vad_samples.len();
                 self.silence_samples = 0;
+                self.last_preview_samples = 0;
                 self.speech_peak_rms = rms;
                 self.max_neural_prob = neural_vad_prob;
                 self.silero_seen = silero_speech == Some(true);
@@ -424,6 +425,7 @@ impl VadSegmenter {
         self.in_speech = false;
         self.speech_samples = 0;
         self.silence_samples = 0;
+        self.last_preview_samples = 0;
         self.speech_peak_rms = 0.0;
         self.max_neural_prob = 0.0;
         self.silero_seen = false;
@@ -714,5 +716,26 @@ mod tests {
         let (_, _, _) = vad.push_frame(&frame_of(0.3, 50));
         let (_, _, evs) = vad.push_frame(&frame_of(0.0, 250));
         assert_eq!(evs, vec![VadEvent::SpeechCancelled]);
+    }
+
+    #[test]
+    fn flush_resets_last_preview_samples_for_next_utterance() {
+        let cfg = VadConfig {
+            threshold: 0.05,
+            silence_ms: 400,
+            min_speech_ms: 80,
+            pre_roll_ms: 100,
+            max_utterance_ms: 10_000,
+            silero_model_path: String::new(),
+            auto_adjust: false,
+        };
+        let mut vad = VadSegmenter::new(cfg);
+        for _ in 0..45 {
+            let _ = vad.push_frame(&frame_of(0.3, 50));
+        }
+        assert!(vad.take_streaming_preview_if_ready(900).is_some());
+        assert!(vad.last_preview_samples > 0);
+        assert!(vad.flush().is_some());
+        assert_eq!(vad.last_preview_samples, 0);
     }
 }

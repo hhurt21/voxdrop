@@ -390,7 +390,7 @@ impl WpnWatcher {
             };
             let wal_path = db_path.with_file_name("wpndatabase.db-wal");
 
-            let mut last_id = sqlite.query_max_id(&db_path).unwrap_or(0);
+            let mut last_id_opt = sqlite.query_max_id(&db_path);
             let mut last_db_stamp = file_stamp(&db_path);
             let mut last_wal_stamp = file_stamp(&wal_path);
             let mut was_active = initially_active;
@@ -408,13 +408,20 @@ impl WpnWatcher {
                 if !was_active {
                     // Refresh baseline when newly enabled so old messages don't replay
                     if let Some(m) = sqlite.query_max_id(&db_path) {
-                        last_id = m;
+                        last_id_opt = Some(m);
                     }
                     last_db_stamp = file_stamp(&db_path);
                     last_wal_stamp = file_stamp(&wal_path);
                     ticks_since_query = 0;
                     was_active = true;
                 }
+
+                if last_id_opt.is_none() {
+                    last_id_opt = sqlite.query_max_id(&db_path);
+                    thread::sleep(Duration::from_millis(650));
+                    continue;
+                }
+                let last_id = last_id_opt.unwrap_or(0);
 
                 ticks_since_query = ticks_since_query.saturating_add(1);
                 let cur_db = file_stamp(&db_path);
@@ -425,7 +432,7 @@ impl WpnWatcher {
                         last_wal_stamp = cur_wal;
                         ticks_since_query = 0;
                         if new_max > last_id {
-                            last_id = new_max;
+                            last_id_opt = Some(new_max);
                         }
                         for (handler_id, xml) in rows {
                             if let Some(raw) = parse_wpn_toast_xml(&handler_id, &xml) {

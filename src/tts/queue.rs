@@ -181,7 +181,7 @@ impl TtsQueueController {
                                 speaking: false,
                                 queued: remaining_after_pop + 1,
                                 last_error: Some("VOICEVOX をバックグラウンド起動中...".into()),
-                                is_manual_test: job.is_manual_test,
+                                is_manual_test: false,
                             });
                             match crate::tts::launcher::ensure_running(
                                 &cfg.voicevox.base_url,

@@ -135,6 +135,8 @@ enum SliderId {
 struct RepairForm {
     url: Entity<InputState>,
     skip: bool,
+    base_url: String,
+    base_skip: bool,
 }
 
 pub struct SettingsTab {
@@ -640,9 +642,10 @@ impl SettingsTab {
         }
     }
 
-    /// カタログを描き直したとき（app.js は一覧を作り直すので、入力欄はモデルの値に戻る）
+    /// カタログを描き直したとき、モデル側の primary_url / skip_sha256 が変わっていなければ
+    /// ユーザーが入力中のテスト用 URL・チェック状態を保持する（URL疎通テストで消さない）
     fn reset_repair_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.repair.clear();
+        let prev = std::mem::take(&mut self.repair);
         let items = self
             .store
             .read(cx)
@@ -654,6 +657,20 @@ impl SettingsTab {
             if m.bundled_default || !(m.downloadable || !m.default_url.is_empty()) {
                 continue;
             }
+            if let Some(existing) = prev.get(&m.id) {
+                if existing.base_url == m.primary_url && existing.base_skip == m.skip_sha256 {
+                    self.repair.insert(
+                        m.id.clone(),
+                        RepairForm {
+                            url: existing.url.clone(),
+                            skip: existing.skip,
+                            base_url: existing.base_url.clone(),
+                            base_skip: existing.base_skip,
+                        },
+                    );
+                    continue;
+                }
+            }
             let url = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("https://...")
@@ -664,6 +681,8 @@ impl SettingsTab {
                 RepairForm {
                     url,
                     skip: m.skip_sha256,
+                    base_url: m.primary_url.clone(),
+                    base_skip: m.skip_sha256,
                 },
             );
         }

@@ -518,8 +518,15 @@ impl AudioController {
                                 }
                             }
                             match open_with_fallback(device_name.as_deref(), &fallbacks) {
-                                Ok((s, _actual)) => drop(active_stream.replace(s)),
-                                Err(err) => callback(AudioEvent::Error(err)),
+                                Ok((s, actual)) => {
+                                    device_name = Some(actual);
+                                    drop(active_stream.replace(s));
+                                }
+                                Err(err) => {
+                                    active = false;
+                                    listening_flag.store(false, Ordering::SeqCst);
+                                    callback(AudioEvent::Error(err));
+                                }
                             }
                         }
                     }
@@ -679,6 +686,7 @@ fn find_input_device(preferred_name: Option<&str>) -> Result<Device, String> {
                     return Ok(found);
                 }
             }
+            return Err(format!("指定マイク '{}' が見つかりません", name));
         }
     }
     host.default_input_device()

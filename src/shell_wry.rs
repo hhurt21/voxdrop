@@ -7,7 +7,7 @@
 use crate::app_core::{EventProxy, ShellConfig, UiSink, WindowHost};
 use crate::{ui_wry, UserEvent};
 use tao::{
-    dpi::{LogicalPosition, LogicalSize},
+    dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder},
     platform::windows::WindowBuilderExtWindows,
@@ -38,7 +38,8 @@ impl WindowHost for TaoWindows {
         self.overlay.set_visible(visible);
     }
     fn set_overlay_position(&self, x: f64, y: f64) {
-        self.overlay.set_outer_position(LogicalPosition::new(x, y));
+        self.overlay
+            .set_outer_position(tao::dpi::PhysicalPosition::new(x.round() as i32, y.round() as i32));
     }
     fn restore_overlay_position(&self, x: i32, y: i32) {
         self.overlay

@@ -62,6 +62,9 @@ struct UiaScanSnapshot {
     self_display_name: Option<String>,
     unread_badges: HashMap<String, u32>,
     recent_messages: Vec<ScannedMessage>,
+    messages_area_reached: bool,
+    dm_list_reached: bool,
+    truncated: bool,
 }
 
 struct DiscordHwndCtx {
@@ -399,11 +402,11 @@ unsafe fn walk_snapshot(
     const MAX_DEPTH: usize = 30;
     const MAX_VISITED: usize = 2_500;
 
-    if depth > MAX_DEPTH
-        || *visited > MAX_VISITED
-        || shutdown.load(Ordering::Relaxed)
-        || (*visited % 32 == 0 && std::time::Instant::now() >= deadline)
-    {
+    if depth > MAX_DEPTH || shutdown.load(Ordering::Relaxed) {
+        return;
+    }
+    if *visited > MAX_VISITED || (*visited % 32 == 0 && std::time::Instant::now() >= deadline) {
+        snap.truncated = true;
         return;
     }
     if let ScanRegion::ServersContainer(start_d) = region {
@@ -441,6 +444,7 @@ unsafe fn walk_snapshot(
         }
 
         if is_messages_area_label(trimmed, &lower) {
+            snap.messages_area_reached = true;
             if !snap.title_is_server_channel && snap.recent_messages.is_empty() {
                 let area_friend = extract_dm_friend_from_messages_area(trimmed);
                 let dm_friend = snap.open_dm_friend.clone().or(area_friend);
@@ -462,6 +466,7 @@ unsafe fn walk_snapshot(
             || lower == "direct messages"
             || lower == "private channels"
         {
+            snap.dm_list_reached = true;
             next_region = ScanRegion::DirectMessagesList;
         } else {
             if snap.self_display_name.is_none()
@@ -1200,62 +1205,67 @@ impl DiscordUiaWatcher {
                             None
                         };
                         if let Some(snap) = snap_opt {
-                            let (new_msgs, baseline_seeded, skipped_self) = dm_tracker.update(
-                                snap.open_dm_friend.as_deref(),
-                                snap.self_display_name.as_deref(),
-                                &snap.recent_messages,
-                            );
+                            // Do not seed/clear OpenDmTracker if scan timed out before reaching the messages area.
+                            if snap.messages_area_reached || snap.open_dm_friend.is_none() {
+                                let (new_msgs, baseline_seeded, skipped_self) = dm_tracker.update(
+                                    snap.open_dm_friend.as_deref(),
+                                    snap.self_display_name.as_deref(),
+                                    &snap.recent_messages,
+                                );
 
-                            if dbg && baseline_seeded {
-                                if let Some(ref f) = snap.open_dm_friend {
-                                    cb(UiaDmEvent::Debug(format!(
-                                        "[UIA] DM監視開始: @{} (履歴{}件, self={:?})",
-                                        f,
-                                        snap.recent_messages.len(),
-                                        snap.self_display_name
-                                    )));
-                                }
-                            }
-
-                            if dbg {
-                                for author in skipped_self {
-                                    cb(UiaDmEvent::Debug(format!(
-                                        "[UIA] 自分の発言/判定外をスキップ: {}",
-                                        author
-                                    )));
-                                }
-                            }
-
-                            for (sender, body) in new_msgs {
-                                if dbg {
-                                    cb(UiaDmEvent::Debug(format!(
-                                        "[UIA] DM新着検知: {}: {}",
-                                        sender, body
-                                    )));
-                                }
-                                cb(UiaDmEvent::OpenDmMessage { sender, body });
-                            }
-
-                            if !initialized_badges {
-                                prev_badges = snap.unread_badges;
-                                initialized_badges = true;
-                            } else {
-                                for (sender, &count) in &snap.unread_badges {
-                                    let prev_count = prev_badges.get(sender).copied().unwrap_or(0);
-                                    if count > prev_count {
-                                        if dbg {
-                                            cb(UiaDmEvent::Debug(format!(
-                                                "[UIA] 未読DMバッジ増加: {} ({} -> {})",
-                                                sender, prev_count, count
-                                            )));
-                                        }
-                                        cb(UiaDmEvent::UnreadBadge {
-                                            sender: sender.clone(),
-                                            count,
-                                        });
+                                if dbg && baseline_seeded {
+                                    if let Some(ref f) = snap.open_dm_friend {
+                                        cb(UiaDmEvent::Debug(format!(
+                                            "[UIA] DM監視開始: @{} (履歴{}件, self={:?})",
+                                            f,
+                                            snap.recent_messages.len(),
+                                            snap.self_display_name
+                                        )));
                                     }
                                 }
-                                prev_badges = snap.unread_badges;
+
+                                if dbg {
+                                    for author in skipped_self {
+                                        cb(UiaDmEvent::Debug(format!(
+                                            "[UIA] 自分の発言/判定外をスキップ: {}",
+                                            author
+                                        )));
+                                    }
+                                }
+
+                                for (sender, body) in new_msgs {
+                                    if dbg {
+                                        cb(UiaDmEvent::Debug(format!(
+                                            "[UIA] DM新着検知: {}: {}",
+                                            sender, body
+                                        )));
+                                    }
+                                    cb(UiaDmEvent::OpenDmMessage { sender, body });
+                                }
+                            }
+
+                            if !snap.truncated || snap.dm_list_reached || !snap.unread_badges.is_empty() {
+                                if !initialized_badges {
+                                    prev_badges = snap.unread_badges;
+                                    initialized_badges = true;
+                                } else {
+                                    for (sender, &count) in &snap.unread_badges {
+                                        let prev_count = prev_badges.get(sender).copied().unwrap_or(0);
+                                        if count > prev_count {
+                                            if dbg {
+                                                cb(UiaDmEvent::Debug(format!(
+                                                    "[UIA] 未読DMバッジ増加: {} ({} -> {})",
+                                                    sender, prev_count, count
+                                                )));
+                                            }
+                                            cb(UiaDmEvent::UnreadBadge {
+                                                sender: sender.clone(),
+                                                count,
+                                            });
+                                        }
+                                    }
+                                    prev_badges = snap.unread_badges;
+                                }
                             }
                         }
                     }

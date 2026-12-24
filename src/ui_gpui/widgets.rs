@@ -675,6 +675,7 @@ fn spin_button(
                         let next = spec.stepped(&now, up);
                         state.update(cx, |s, cx| {
                             s.set_value(next, window, cx);
+                            cx.emit(gpui_kit::component::input::InputEvent::Change);
                             s.focus(window, cx);
                         });
                         if let Some(f) = on_commit.as_ref() {
@@ -749,7 +750,10 @@ pub fn number_input(
             };
             let now = st.read(cx).value().to_string();
             let next = spec.stepped(&now, up);
-            st.update(cx, |s, cx| s.set_value(next, window, cx));
+            st.update(cx, |s, cx| {
+                s.set_value(next, window, cx);
+                cx.emit(gpui_kit::component::input::InputEvent::Change);
+            });
             if let Some(f) = commit.as_ref() {
                 f(window, cx);
             }

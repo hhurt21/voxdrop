@@ -650,26 +650,30 @@ impl SttEngine for HaasResidentEngine {
         if guard.is_none() {
             *guard = Some(ResidentProcess::spawn(self.current_opts())?);
         }
-        let proc_ref = guard
-            .as_mut()
-            .ok_or_else(|| "Haas 常駐プロセスが未準備です".to_string())?;
-
         let mut text = String::new();
-        let mut restart = false;
         for chunk in samples_16k.chunks(16_000 * MAX_FRAME_SECS) {
-            match proc_ref.send_one(chunk) {
+            if guard.is_none() {
+                *guard = Some(ResidentProcess::spawn(self.current_opts())?);
+            }
+            let res = {
+                let proc_ref = guard
+                    .as_mut()
+                    .ok_or_else(|| "Haas 常駐プロセスが未準備です".to_string())?;
+                proc_ref.send_one(chunk)
+            };
+            match res {
                 Ok((part, stuck)) => {
                     text.push_str(&part);
-                    restart |= stuck;
+                    if stuck {
+                        // Drop stuck resident process immediately before the next 55s chunk.
+                        *guard = None;
+                    }
                 }
                 Err(e) => {
                     *guard = None;
                     return Err(e);
                 }
             }
-        }
-        if restart {
-            *guard = None;
         }
         Ok(text)
     }

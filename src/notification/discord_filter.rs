@@ -87,12 +87,17 @@ fn normalize_sender_key(sender: &str) -> String {
 
 fn hash_pair(a: &str, b: &str) -> u64 {
     let a = normalize_sender_key(a);
-    let b = strip_bidi_controls(b);
-    let b = b.trim();
+    let b_clean = strip_bidi_controls(b);
     let mut hasher = DefaultHasher::new();
     a.hash(&mut hasher);
     0xffu8.hash(&mut hasher);
-    b.hash(&mut hasher);
+    // Normalize internal newlines/whitespace so multi-line WpnWatcher & ToastWatcher/UIA match.
+    for (idx, word) in b_clean.split_whitespace().enumerate() {
+        if idx > 0 {
+            ' '.hash(&mut hasher);
+        }
+        word.hash(&mut hasher);
+    }
     hasher.finish()
 }
 
@@ -651,6 +656,24 @@ mod tests {
         assert!(
             filter_and_format_toast_at(&toast(&["Discord", "Hanako", "よろしく"]), &cfg, &mut dedup, now)
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn deduplicates_multiline_dm_across_newline_and_space() {
+        let cfg = DiscordTtsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut dedup = NotificationDeduplicator::new(20);
+        let t0 = Instant::now();
+
+        let from_wpn = toast(&["Discord", "Alice", "1行目\r\n2行目"]);
+        let from_uia = toast(&["Discord", "Alice", "1行目 2行目"]);
+        assert!(filter_and_format_toast_at(&from_wpn, &cfg, &mut dedup, t0).is_some());
+        assert!(
+            filter_and_format_toast_at(&from_uia, &cfg, &mut dedup, t0 + Duration::from_millis(500))
+                .is_none()
         );
     }
 }

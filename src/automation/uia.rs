@@ -643,7 +643,11 @@ fn invoke_discord_button_by_names(
 /// Fast native UIA `FindFirst` click for the `"メッセージ"` / `"Message"` button inside a Discord
 /// User Profile modal (~30–80ms instead of multi-second tree walking!).
 pub fn click_profile_message_button(allowed_processes: &[String], timeout_ms: u64) -> bool {
-    invoke_discord_button_by_names(allowed_processes, &["メッセージ", "Message"], timeout_ms)
+    invoke_discord_button_by_names(
+        allowed_processes,
+        &["メッセージを送る", "メッセージ", "Send Message", "Message"],
+        timeout_ms,
+    )
 }
 
 /// Clicks Discord's `"音声通話を開始"` / `"Start Voice Call"` button inside an open DM via UIA.

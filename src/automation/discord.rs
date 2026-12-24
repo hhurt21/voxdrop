@@ -183,8 +183,10 @@ pub fn open_quick_switcher_query(
     guard: &GuardConfig,
     navigate_delay_ms: u64,
 ) -> Result<(), String> {
-    let cur = window::get_foreground_process_name().unwrap_or_default();
-    let already_discord = window::is_process_allowed(&cur, &guard.allowed_processes, true);
+    let (already_discord, _) = crate::automation::check_target(guard);
+    if guard.should_avoid_send_input(already_discord) || guard.send_method == crate::config::SendMethod::WindowMessage {
+        return Err("送信方式がセーフモード（SendInput制限）のため Quick Switcher (Ctrl+K) を実行できません".into());
+    }
     if !already_discord {
         let _ = window::ensure_allowed_foreground(&guard.allowed_processes, navigate_delay_ms.max(1000));
     }

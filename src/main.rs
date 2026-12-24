@@ -109,9 +109,15 @@ pub(crate) enum UserEvent {
     Hotkey(HotkeyAction),
     Audio(AudioEvent),
     SttEngineLoaded {
+        epoch: u64,
         engine: Arc<dyn SttEngine>,
         runtime_dir: Option<PathBuf>,
         error: Option<String>,
+    },
+    ModelDeleted {
+        deleted_was_llm: bool,
+        config_before: AppConfig,
+        result: Result<u64, String>,
     },
     TranscriptReady {
         samples_16k: Vec<f32>,
@@ -237,6 +243,7 @@ enum SttWorkerMsg {
     UpdatePromptHints(String),
     ClearCaches,
     UnloadAll,
+    UnloadAllSync(mpsc::Sender<()>),
     Shutdown,
 }
 
@@ -768,6 +775,24 @@ impl AppState {
         g
     }
 
+    fn effective_vad_for_worker(&self) -> config::VadConfig {
+        let mut vad = self.config.vad.clone();
+        if self.night_mode_active {
+            vad.threshold = vad.threshold.min(0.008);
+            vad.silence_ms = vad.silence_ms.max(800);
+        }
+        vad
+    }
+
+    fn effective_tts_for_worker(&self) -> config::DiscordTtsConfig {
+        let mut tts = self.config.discord_tts.clone();
+        if self.night_mode_active {
+            tts.voicevox.volume_scale =
+                (tts.voicevox.volume_scale * self.config.night_mode.tts_volume_scale).clamp(0.05, 2.0);
+        }
+        tts
+    }
+
     fn effective_filter(&self) -> TextFilterConfig {
         let mut f = merge_profile_filter(&self.config.filter, self.active_profile());
         for h in &self.config.speech_habits {
@@ -1193,7 +1218,16 @@ fn spawn_stt_worker(
                         if accuracy.ultimate_ensemble || needs_rescue {
                             let _ = proxy.send_event(UserEvent::PhaseUpdate("rescuing".into()));
                             let sec_eng_id = accuracy.secondary_engine.trim();
-                            let sec_key = format!("{}|{}|{}", sec_eng_id, stt_cfg.model_dir, stt_cfg.language);
+                            let sec_key = format!(
+                                "{}|{}|{}|{}|{}|{}|{}",
+                                sec_eng_id,
+                                stt_cfg.model_dir,
+                                stt_cfg.language,
+                                stt_cfg.threads,
+                                stt_cfg.haas_mode,
+                                stt_cfg.http_asr.base_url,
+                                stt_cfg.http_asr.model
+                            );
                             let sec_ready = if !sec_eng_id.is_empty() && sec_eng_id != engine.id() {
                                 let cached = match secondary_cache {
                                     Some((ref k, ref e)) if k == &sec_key => Some(e.clone()),
@@ -1229,6 +1263,10 @@ fn spawn_stt_worker(
                                             personal_ngram.as_ref(),
                                             duration_sec,
                                         );
+                                        if picked != p_conf.text {
+                                            low_conf_spans.clear();
+                                            annotated_for_llm = None;
+                                        }
                                         final_text_res = Ok(picked);
                                     }
                                 }
@@ -1349,6 +1387,13 @@ fn spawn_stt_worker(
                     speaker_cache = None;
                     secondary_cache = None;
                 }
+                SttWorkerMsg::UnloadAllSync(done_tx) => {
+                    engine = Arc::new(BootLoadingEngine);
+                    denoiser_cache = None;
+                    speaker_cache = None;
+                    secondary_cache = None;
+                    let _ = done_tx.send(());
+                }
                 SttWorkerMsg::Shutdown => break,
             }
         }
@@ -1437,11 +1482,14 @@ fn spawn_model_download(
     true
 }
 
+static STT_LOADER_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn spawn_stt_loader(
     stt_cfg: config::SttConfig,
     existing_runtime: Option<PathBuf>,
     proxy: Proxy,
 ) {
+    let epoch = STT_LOADER_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     thread::spawn(move || {
         let (runtime_dir, extract_err) = match existing_runtime {
             Some(dir) => (Some(dir), None),
@@ -1452,6 +1500,7 @@ fn spawn_stt_loader(
         };
         let engine = stt::create_engine(&stt_cfg, runtime_dir.as_deref());
         let _ = proxy.send_event(UserEvent::SttEngineLoaded {
+            epoch,
             engine,
             runtime_dir,
             error: extract_err,
@@ -1953,6 +2002,12 @@ fn toggle_overlay(
     tray: &Option<TrayManager>,
 ) {
     if state.panic_mode {
+        state.config.overlay.enabled = state.overlay_visible;
+        ui.emit_all(&state.status_event());
+        ui.emit(&BackendEvent::ConfigLoaded {
+            config: state.config.clone(),
+            config_path: state.config_path.display().to_string(),
+        });
         emit_toast(ui, "info", "配信セーフモード中はミニHUDを表示できません。先にセーフモードを解除してください");
         return;
     }
@@ -2253,7 +2308,7 @@ fn activate_registered_target(
     {
         spawn_navigate_target(
             target,
-            state.config.guard.clone(),
+            state.effective_guard(),
             state.config.discord_targets.navigate_delay_ms,
             proxy.clone(),
         );
@@ -2367,7 +2422,7 @@ fn handle_confirmation_reply(
             if next_target.webhook_url.trim().is_empty() {
                 spawn_navigate_target(
                     next_target,
-                    state.config.guard.clone(),
+                    state.effective_guard(),
                     state.config.discord_targets.navigate_delay_ms,
                     proxy.clone(),
                 );
@@ -2415,7 +2470,7 @@ fn handle_confirmation_reply(
             if prev_target.webhook_url.trim().is_empty() {
                 spawn_navigate_target(
                     prev_target,
-                    state.config.guard.clone(),
+                    state.effective_guard(),
                     state.config.discord_targets.navigate_delay_ms,
                     proxy.clone(),
                 );
@@ -2480,48 +2535,98 @@ fn handle_confirmation_reply(
                     // Clear fixed target ID so speech goes straight into the newly opened Discord DM!
                     state.config.discord_targets.active_target_id = None;
                     let _ = state.config.save_to(&state.config_path);
-                    sound.play(SoundKind::Send, &state.config.sound);
-                    ui.emit_all(&state.status_event());
 
-                    let guard = state.config.guard.clone();
+                    let guard = state.effective_guard();
                     let nav_delay = state.config.discord_targets.navigate_delay_ms;
-                    let p = proxy.clone();
-                    let text_to_send = deferred_text.clone();
                     let press_enter = deferred_cmd == Some(VoiceCommand::Send);
 
-                    thread::spawn(move || {
-                        // Press Enter in Discord Quick Switcher -> opens DM & focuses message input box!
-                        if let Err(err) = automation::send_action_guarded(KeyAction::Enter, &guard) {
-                            let _ = p.send_event(UserEvent::AutomationResult {
-                                ok: false,
-                                action: "dm_open".into(),
-                                message: err,
+                    if state.config.input_mode == InputMode::Draft && !press_enter {
+                        if !deferred_text.is_empty() {
+                            state.append_draft(&deferred_text);
+                            let draft = state.draft_text();
+                            ui.emit_all(&BackendEvent::TranscriptUpdate {
+                                text: deferred_text,
+                                draft,
+                                is_final: true,
                             });
-                            return;
                         }
-                        if !text_to_send.is_empty() || press_enter {
-                            thread::sleep(Duration::from_millis(nav_delay.clamp(250, 1500)));
-                            let res = automation::paste_text_guarded(&text_to_send, press_enter, &guard);
+                        sound.play(SoundKind::ToggleOn, &state.config.sound);
+                        ui.emit_all(&state.status_event());
+                        let p = proxy.clone();
+                        thread::spawn(move || {
+                            let res = automation::send_action_guarded(KeyAction::Enter, &guard);
                             let _ = p.send_event(match res {
-                                Ok(msg) => UserEvent::AutomationResult {
+                                Ok(_) => UserEvent::AutomationResult {
                                     ok: true,
-                                    action: "send".into(),
-                                    message: format!("DM「{}」を開いて入力しました: {}", query, msg),
+                                    action: "dm_open".into(),
+                                    message: format!("「{}」のDMを開き、下書きへ保持しました", query),
                                 },
                                 Err(err) => UserEvent::AutomationResult {
                                     ok: false,
-                                    action: "send".into(),
+                                    action: "dm_open".into(),
                                     message: err,
                                 },
                             });
-                        } else {
-                            let _ = p.send_event(UserEvent::AutomationResult {
-                                ok: true,
-                                action: "dm_open".into(),
-                                message: format!("「{}」のDMを開きました（そのまま入力できます）", query),
+                        });
+                    } else {
+                        let text_to_send = if state.config.input_mode == InputMode::Draft {
+                            if !deferred_text.is_empty() {
+                                state.append_draft(&deferred_text);
+                            }
+                            let full = state.draft_text();
+                            state.draft_segments.clear();
+                            if !full.is_empty() {
+                                state.record_sent_text(&full);
+                            }
+                            ui.emit_all(&BackendEvent::TranscriptUpdate {
+                                text: String::new(),
+                                draft: String::new(),
+                                is_final: true,
                             });
-                        }
-                    });
+                            full
+                        } else {
+                            if !deferred_text.is_empty() {
+                                state.record_sent_text(&deferred_text);
+                            }
+                            deferred_text
+                        };
+                        sound.play(SoundKind::Send, &state.config.sound);
+                        ui.emit_all(&state.status_event());
+                        let p = proxy.clone();
+                        thread::spawn(move || {
+                            // Press Enter in Discord Quick Switcher -> opens DM & focuses message input box!
+                            if let Err(err) = automation::send_action_guarded(KeyAction::Enter, &guard) {
+                                let _ = p.send_event(UserEvent::AutomationResult {
+                                    ok: false,
+                                    action: "dm_open".into(),
+                                    message: err,
+                                });
+                                return;
+                            }
+                            if !text_to_send.is_empty() || press_enter {
+                                thread::sleep(Duration::from_millis(nav_delay.clamp(250, 1500)));
+                                let res = automation::paste_text_guarded(&text_to_send, press_enter, &guard);
+                                let _ = p.send_event(match res {
+                                    Ok(msg) => UserEvent::AutomationResult {
+                                        ok: true,
+                                        action: "send".into(),
+                                        message: format!("DM「{}」を開いて入力しました: {}", query, msg),
+                                    },
+                                    Err(err) => UserEvent::AutomationResult {
+                                        ok: false,
+                                        action: "send".into(),
+                                        message: err,
+                                    },
+                                });
+                            } else {
+                                let _ = p.send_event(UserEvent::AutomationResult {
+                                    ok: true,
+                                    action: "dm_open".into(),
+                                    message: format!("「{}」のDMを開きました（そのまま入力できます）", query),
+                                });
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -2538,7 +2643,7 @@ fn handle_confirmation_reply(
             spawn_key_async(
                 KeyAction::DownArrow,
                 "quick_switcher_next",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
             let updated = PendingConfirmation::QuickSwitcher {
@@ -2565,7 +2670,7 @@ fn handle_confirmation_reply(
             spawn_key_async(
                 KeyAction::UpArrow,
                 "quick_switcher_prev",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
             let updated = PendingConfirmation::QuickSwitcher {
@@ -2585,7 +2690,7 @@ fn handle_confirmation_reply(
             spawn_key_async(
                 KeyAction::Escape,
                 "confirm_cancel",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2656,7 +2761,7 @@ fn execute_text_and_command(
                     spawn_key_async(
                         KeyAction::ClearAll,
                         VoiceCommand::ClearAll.as_str(),
-                        state.config.guard.clone(),
+                        state.effective_guard(),
                         proxy.clone(),
                     );
                 }
@@ -2701,7 +2806,7 @@ fn execute_text_and_command(
                     spawn_key_async(
                         key_action,
                         VoiceCommand::Undo.as_str(),
-                        state.config.guard.clone(),
+                        state.effective_guard(),
                         proxy.clone(),
                     );
                 }
@@ -2729,7 +2834,7 @@ fn execute_text_and_command(
                 );
             }
             InputMode::Direct => {
-                let guard = state.config.guard.clone();
+                let guard = state.effective_guard();
                 let paste_text = if text.is_empty() {
                     String::new()
                 } else {
@@ -2893,7 +2998,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordMuteMic,
                 "discord_mute_mic",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2901,7 +3006,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordUnmuteMic,
                 "discord_unmute_mic",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2909,7 +3014,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordDeafen,
                 "discord_deafen",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2917,7 +3022,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordUndeafen,
                 "discord_undeafen",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2925,7 +3030,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordNavBack,
                 "discord_nav_back",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2933,7 +3038,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordNavForward,
                 "discord_nav_forward",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2941,7 +3046,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordNextChannel,
                 "discord_next_channel",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2949,7 +3054,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordPrevChannel,
                 "discord_prev_channel",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2957,7 +3062,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordPrevUnread,
                 "discord_prev_unread",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2965,7 +3070,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordNextUnread,
                 "discord_next_unread",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2973,7 +3078,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordNextServer,
                 "discord_next_server",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2981,7 +3086,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordPrevServer,
                 "discord_prev_server",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2989,7 +3094,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordScrollUp,
                 "discord_scroll_up",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -2997,7 +3102,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordScrollDown,
                 "discord_scroll_down",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -3005,7 +3110,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordJumpPresent,
                 "discord_jump_present",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -3013,7 +3118,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordEditLast,
                 "discord_edit_last",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -3021,7 +3126,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordCancelEscape,
                 "discord_cancel_escape",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -3029,7 +3134,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordMarkRead,
                 "discord_mark_read",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -3037,7 +3142,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordToggleMembers,
                 "discord_toggle_members",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -3045,7 +3150,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordTogglePins,
                 "discord_toggle_pins",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -3053,7 +3158,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordToggleInbox,
                 "discord_toggle_inbox",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -3061,7 +3166,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordSearch,
                 "discord_search",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -3069,7 +3174,7 @@ fn execute_text_and_command(
             spawn_key_async(
                 KeyAction::DiscordQuickSwitcher,
                 "discord_quick_switcher",
-                state.config.guard.clone(),
+                state.effective_guard(),
                 proxy.clone(),
             );
         }
@@ -3377,8 +3482,15 @@ fn handle_transcript(
                 SpecialVoiceAction::QuickReplyDm(reply_body) => {
                     if let Some((sender, ts)) = state.last_dm_sender_info.clone() {
                         if ts.elapsed() <= Duration::from_secs(60) {
-                            let (cands, _) =
-                                discord::find_matching_targets(&sender, &state.config.discord_targets.targets);
+                            let dm_only: Vec<DiscordTarget> = state
+                                .config
+                                .discord_targets
+                                .targets
+                                .iter()
+                                .filter(|t| t.kind == DiscordTargetKind::Dm)
+                                .cloned()
+                                .collect();
+                            let (cands, _) = discord::find_matching_targets(&sender, &dm_only);
                             if let Some(t) = cands.first().cloned() {
                                 let eff_guard = state.effective_guard();
                                 let integ = state.config.discord_integration.clone();
@@ -3412,7 +3524,19 @@ fn handle_transcript(
                             }
                         }
                     }
-                    // Fallback: send as regular text if no recent DM target mapped
+                    // Fallback: avoid silently leaking a DM reply to an active server channel
+                    if state
+                        .active_discord_target()
+                        .is_some_and(|t| t.kind == DiscordTargetKind::Channel)
+                    {
+                        ui.emit(
+                            &BackendEvent::Toast {
+                                level: "info".into(),
+                                message: "直近のDM相手が見つからないため送信を中止しました（サーバーチャンネルへの誤送信を防止）".into(),
+                            },
+                        );
+                        return String::new();
+                    }
                     spawn_send_for_state(reply_body.clone(), true, "quick_reply", state, proxy.clone());
                     return reply_body;
                 }
@@ -3529,9 +3653,12 @@ fn handle_transcript(
             TargetSwitchAction::SwitchExact(target_id) => {
                 if let Some(target) = state.config.discord_targets.find_by_id(&target_id).cloned() {
                     let has_send = processed.command == Some(VoiceCommand::Send);
+                    let direct_will_send = state.config.input_mode == InputMode::Direct
+                        && !processed.text.is_empty()
+                        && state.config.discord_targets.auto_navigate_on_send;
                     activate_registered_target(
                         target,
-                        !has_send,
+                        !has_send && !direct_will_send,
                         state,
                         ui,
                         sound,
@@ -3545,9 +3672,12 @@ fn handle_transcript(
 
                 if is_single_exact && candidates.len() == 1 {
                     let has_send = processed.command == Some(VoiceCommand::Send);
+                    let direct_will_send = state.config.input_mode == InputMode::Direct
+                        && !processed.text.is_empty()
+                        && state.config.discord_targets.auto_navigate_on_send;
                     activate_registered_target(
                         candidates[0].clone(),
-                        !has_send,
+                        !has_send && !direct_will_send,
                         state,
                         ui,
                         sound,
@@ -3902,14 +4032,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             UserEvent::OverlayMoved { x, y } => {
-                state.config.overlay.x = x;
-                state.config.overlay.y = y;
+                // Keep user's default HUD coordinates intact while a GameProfile overrides position.
+                let profile_overrides_pos = state
+                    .active_profile()
+                    .is_some_and(|p| p.overlay_x.is_some() && p.overlay_y.is_some());
+                if !profile_overrides_pos {
+                    state.config.overlay.x = x;
+                    state.config.overlay.y = y;
+                }
             }
             UserEvent::SttEngineLoaded {
+                epoch,
                 engine,
                 runtime_dir,
                 error,
             } => {
+                if epoch != STT_LOADER_EPOCH.load(Ordering::SeqCst) {
+                    return;
+                }
                 if runtime_dir.is_some() {
                     state.runtime_dir = runtime_dir;
                     audio_ctrl.set_runtime_dir(state.runtime_dir.clone());
@@ -4065,6 +4205,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let sec = state.speaker_enroll_buf.len() as f32 / 16_000.0;
                         if sec < 4.2 {
                             state.recognizing = false;
+                            state.phase = "idle".into();
+                            if let Some(ref t) = tray {
+                                t.update_state(state.tray_state(), state.overlay_visible);
+                            }
+                            ui.emit_all(&state.status_event());
                             let status_ev = state.speaker_profile_status(
                                 stt::local::discover_speaker_extractor(
                                     &state.config.stt,
@@ -4633,6 +4778,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     state.first_run_model_download = false;
                 }
                 if done {
+                    if ok {
+                        let _ = stt_tx.send(SttWorkerMsg::ClearCaches);
+                    }
                     emit_stt_models(&state, &ui);
                     let err_msg = message.clone();
                     ui.emit(
@@ -4692,6 +4840,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
+            UserEvent::ModelDeleted {
+                deleted_was_llm,
+                config_before,
+                result,
+            } => match result {
+                Ok(freed) => {
+                    let _ = state.config.save_to(&state.config_path);
+                    state.stt_ready = false;
+                    state.stt_engine_name = "標準モデルへ再読込中...".into();
+                    spawn_stt_loader(
+                        state.config.stt.clone(),
+                        state.runtime_dir.clone(),
+                        proxy.clone(),
+                    );
+                    emit_stt_models(&state, &ui);
+                    emit_catalog_inventory(&state, &ui);
+                    ui.emit(
+                        &BackendEvent::ConfigLoaded {
+                            config: state.config.clone(),
+                            config_path: state.config_path.display().to_string(),
+                        },
+                    );
+                    ui.emit(
+                        &BackendEvent::Toast {
+                            level: "ok".into(),
+                            message: format!(
+                                "モデルを削除し、{} を解放しました",
+                                stt::catalog::format_bytes(freed)
+                            ),
+                        },
+                    );
+                }
+                Err(err) => {
+                    state.config = config_before;
+                    audio_ctrl.update_noise_cancel(state.config.noise_cancel.clone());
+                    let llm = state.config.stt.accuracy.llm.clone();
+                    if deleted_was_llm && llm.enabled && llm.auto_launch {
+                        let scfg = state.config.stt.clone();
+                        let rt_dir = state.runtime_dir.clone();
+                        thread::spawn(move || {
+                            let _ = stt::llm_corrector::ensure_llm_server_running_with_dirs(
+                                &llm,
+                                &scfg,
+                                rt_dir.as_deref(),
+                            );
+                        });
+                    }
+                    spawn_stt_loader(
+                        state.config.stt.clone(),
+                        state.runtime_dir.clone(),
+                        proxy.clone(),
+                    );
+                    ui.emit(
+                        &BackendEvent::Toast {
+                            level: "error".into(),
+                            message: err,
+                        },
+                    );
+                }
+            },
             UserEvent::UrlHealthCheckDone(results) => {
                 let mut ok_cnt = 0usize;
                 let mut mir_cnt = 0usize;
@@ -4871,20 +5079,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     if in_night != state.night_mode_active {
                         state.night_mode_active = in_night;
-                        if in_night {
-                            let mut vad = state.config.vad.clone();
-                            vad.threshold = vad.threshold.min(0.008);
-                            vad.silence_ms = vad.silence_ms.max(800);
-                            audio_ctrl.update_vad(vad);
-                            let mut night_tts = state.config.discord_tts.clone();
-                            night_tts.voicevox.volume_scale = (night_tts.voicevox.volume_scale
-                                * state.config.night_mode.tts_volume_scale)
-                                .clamp(0.05, 2.0);
-                            tts_ctrl.update_config(night_tts);
-                        } else {
-                            audio_ctrl.update_vad(state.config.vad.clone());
-                            tts_ctrl.update_config(state.config.discord_tts.clone());
-                        }
+                        audio_ctrl.update_vad(state.effective_vad_for_worker());
+                        tts_ctrl.update_config(state.effective_tts_for_worker());
                     }
                 } else {
                     if state.night_mode_active {
@@ -5469,7 +5665,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                         audio_ctrl.set_device(state.config.audio_device.clone());
                         audio_ctrl.set_fallbacks(state.config.audio_device_fallbacks.clone());
-                        audio_ctrl.update_vad(state.config.vad.clone());
+                        audio_ctrl.update_vad(state.effective_vad_for_worker());
                         audio_ctrl.update_noise_cancel(state.config.noise_cancel.clone());
                         audio_ctrl.set_streaming_preview_ms(
                             if state.config.stt.accuracy.streaming_preview_enabled {
@@ -5478,7 +5674,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 0
                             },
                         );
-                        tts_ctrl.update_config(state.config.discord_tts.clone());
+                        tts_ctrl.update_config(state.effective_tts_for_worker());
                         notif_ctrl.update_config(state.config.discord_tts.clone());
                         if should_launch_voicevox {
                             spawn_voicevox_autostart(
@@ -5660,7 +5856,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         {
                             spawn_navigate_target(
                                 t,
-                                state.config.guard.clone(),
+                                state.effective_guard(),
                                 state.config.discord_targets.navigate_delay_ms,
                                 proxy.clone(),
                             );
@@ -5714,7 +5910,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             _ => KeyAction::DiscordMuteMic,
                         };
                         let delay = delay_ms.unwrap_or(0).min(10_000);
-                        let guard = state.config.guard.clone();
+                        let guard = state.effective_guard();
                         let p = proxy.clone();
                         if delay > 0 {
                             ui.emit(
@@ -6654,67 +6850,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             state.config.stt.engine = "auto".into();
                         }
 
-                        thread::sleep(Duration::from_millis(80));
-                        let m_dirs = stt::local::resolve_model_search_dirs(
-                            &state.config.stt.model_dir,
-                            state.runtime_dir.as_deref(),
-                        );
-                        match stt::catalog::delete_model_from_disk_in_dirs(&m_dirs, &data_dir, &model_id) {
-                            Ok(freed) => {
-                                let _ = state.config.save_to(&state.config_path);
-                                state.stt_ready = false;
-                                state.stt_engine_name = "標準モデルへ再読込中...".into();
-                                spawn_stt_loader(
-                                    state.config.stt.clone(),
-                                    state.runtime_dir.clone(),
-                                    proxy.clone(),
-                                );
-                                emit_stt_models(&state, &ui);
-                                emit_catalog_inventory(&state, &ui);
-                                ui.emit(
-                                    &BackendEvent::ConfigLoaded {
-                                        config: state.config.clone(),
-                                        config_path: state.config_path.display().to_string(),
-                                    },
-                                );
-                                ui.emit(
-                                    &BackendEvent::Toast {
-                                        level: "ok".into(),
-                                        message: format!(
-                                            "モデルを削除し、{} を解放しました",
-                                            stt::catalog::format_bytes(freed)
-                                        ),
-                                    },
-                                );
+                        let stt_tx_bg = stt_tx.clone();
+                        let stt_cfg_for_dirs = state.config.stt.clone();
+                        let rt_dir = state.runtime_dir.clone();
+                        let p = proxy.clone();
+                        thread::spawn(move || {
+                            let (done_tx, done_rx) = mpsc::channel();
+                            if stt_tx_bg.send(SttWorkerMsg::UnloadAllSync(done_tx)).is_ok() {
+                                let _ = done_rx.recv_timeout(Duration::from_secs(3));
                             }
-                            Err(err) => {
-                                state.config = config_before;
-                                audio_ctrl.update_noise_cancel(state.config.noise_cancel.clone());
-                                let llm = state.config.stt.accuracy.llm.clone();
-                                if deleted_was_llm && llm.enabled && llm.auto_launch {
-                                    let scfg = state.config.stt.clone();
-                                    let rt_dir = state.runtime_dir.clone();
-                                    thread::spawn(move || {
-                                        let _ = stt::llm_corrector::ensure_llm_server_running_with_dirs(
-                                            &llm,
-                                            &scfg,
-                                            rt_dir.as_deref(),
-                                        );
-                                    });
-                                }
-                                spawn_stt_loader(
-                                    state.config.stt.clone(),
-                                    state.runtime_dir.clone(),
-                                    proxy.clone(),
-                                );
-                                ui.emit(
-                                    &BackendEvent::Toast {
-                                        level: "error".into(),
-                                        message: err,
-                                    },
-                                );
-                            }
-                        }
+                            let m_dirs = stt::local::resolve_model_search_dirs(
+                                &stt_cfg_for_dirs.model_dir,
+                                rt_dir.as_deref(),
+                            );
+                            let result = stt::catalog::delete_model_from_disk_in_dirs(
+                                &m_dirs,
+                                &data_dir,
+                                &model_id,
+                            );
+                            let _ = p.send_event(UserEvent::ModelDeleted {
+                                deleted_was_llm,
+                                config_before,
+                                result,
+                            });
+                        });
                     }
                     ClientCommand::ApplyWizardRecommendation => {
                         let hw = gpu_diag::detect_hardware_profile(state.runtime_dir.as_deref());
@@ -7491,7 +7650,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 let path_str = path.to_string_lossy().into_owned();
                                 state.config.discord_tts.voicevox.exe_path = path_str.clone();
                                 let _ = state.config.save_to(&state.config_path);
-                                tts_ctrl.update_config(state.config.discord_tts.clone());
+                                tts_ctrl.update_config(state.effective_tts_for_worker());
                                 ui.emit(
                                     &BackendEvent::VoicevoxDetectResult {
                                         found: true,

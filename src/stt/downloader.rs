@@ -993,7 +993,22 @@ where
                 let ctype = query_winhttp_string_header(req, WINHTTP_QUERY_CONTENT_TYPE, None)
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                if ctype.starts_with("text/html") || ctype.starts_with("application/xhtml") {
+                let target_lower = tmp_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .trim_end_matches(".part")
+                    .to_ascii_lowercase();
+                let expects_text = target_lower.ends_with(".txt")
+                    || target_lower.ends_with(".tsv")
+                    || target_lower.ends_with(".csv")
+                    || target_lower.ends_with(".sha256");
+                let expects_json = target_lower.ends_with(".json");
+                if ctype.starts_with("text/html")
+                    || ctype.starts_with("application/xhtml")
+                    || (!expects_json && ctype.starts_with("application/json"))
+                    || (!expects_text && ctype.starts_with("text/plain"))
+                {
                     let _ = WinHttpCloseHandle(req);
                     let _ = WinHttpCloseHandle(connect);
                     let _ = fs::remove_file(tmp_path);
@@ -1213,16 +1228,29 @@ where
                     if file_len < 1024 {
                         let _ = fs::remove_file(&tmp_path);
                         last_err = "ファイルサイズが小さすぎます（破損またはHTML応答）".into();
+                    } else if !spec.skip_sha256
+                        && spec.expected_size_bytes.is_some_and(|exp| exp > 0 && file_len != exp)
+                    {
+                        let exp = spec.expected_size_bytes.unwrap_or(0);
+                        let _ = fs::remove_file(&tmp_path);
+                        last_err = format!(
+                            "ファイルサイズ不一致 ({} != {})",
+                            crate::stt::catalog::format_bytes(file_len),
+                            crate::stt::catalog::format_bytes(exp)
+                        );
+                        continue;
                     } else {
                         actual_sha = compute_file_sha256(&tmp_path)?;
                         if !spec.skip_sha256 {
                             if let Some(ref expected) = spec.expected_sha256 {
-                                if !actual_sha.eq_ignore_ascii_case(expected.trim()) {
+                                let exp_trim = expected.trim();
+                                if !actual_sha.eq_ignore_ascii_case(exp_trim) {
                                     let _ = fs::remove_file(&tmp_path);
+                                    let exp_short: String = exp_trim.chars().take(12).collect();
                                     last_err = format!(
                                         "SHA-256 不一致 ({} != {})",
                                         &actual_sha[..actual_sha.len().min(12)],
-                                        &expected[..expected.len().min(12)]
+                                        exp_short
                                     );
                                     continue;
                                 }

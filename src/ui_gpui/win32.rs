@@ -2,11 +2,12 @@
 //! 表示・非表示・最前面・クリックスルー・ドラッグ移動は HWND に直接かける。
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTONULL,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, PostMessageW,
@@ -67,6 +68,19 @@ pub fn scale(hwnd: isize) -> f64 {
     }
 }
 
+pub fn scale_at(x: i32, y: i32, fallback_hwnd: isize) -> f64 {
+    let mut dpi_x: u32 = 0;
+    let mut dpi_y: u32 = 0;
+    let mon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    if !mon.is_invalid()
+        && unsafe { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
+        && dpi_x > 0
+    {
+        return dpi_x as f64 / 96.0;
+    }
+    scale(fallback_hwnd)
+}
+
 /// 窓がどの画面にも（ほぼ）入っていないとき、いちばん近い画面の中へ寄せた位置を返す。
 /// モニターを外したときなどに、小窓が見えない場所へ行ったきりになるのを防ぐ。
 /// 40px 以上見えていれば、わざと端へ寄せたものとして動かさない。
@@ -108,7 +122,7 @@ pub fn show_overlay_at(hwnd: isize, x: i32, y: i32, w: f64, hgt: f64) {
     if hwnd == 0 {
         return;
     }
-    let s = scale(hwnd);
+    let s = scale_at(x, y, hwnd);
     unsafe {
         let _ = SetWindowPos(
             h(hwnd),

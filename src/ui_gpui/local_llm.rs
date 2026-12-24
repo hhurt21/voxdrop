@@ -299,12 +299,9 @@ impl LocalLlmTab {
             let st = style_str(llm.style).to_string();
             self.style
                 .update(cx, |s, cx| s.set_selected_value(&st, window, cx));
-            // app.js: model_file があるときだけ選び直す
-            if !llm.model_file.is_empty() {
-                let mf = llm.model_file.clone();
-                self.model_file
-                    .update(cx, |s, cx| s.set_selected_value(&mf, window, cx));
-            }
+            let mf = llm.model_file.clone();
+            self.model_file
+                .update(cx, |s, cx| s.set_selected_value(&mf, window, cx));
         }
     }
 

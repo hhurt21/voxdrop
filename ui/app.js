@@ -11,10 +11,12 @@
   let gameProfiles = [];
   let diagnosticsItems = [];
   let isPanicMode = false;
+  let prevHistoryPanic = null;
   let lastCatalogInventory = null;
   let benchmarkCases = [];
   let activeCatalogCategory = "all";
   const expandedRepairIds = new Set();
+  const draftRepairEdits = {};
   const phraseEditors = {};
 
   function ensurePhraseEditor(id) {
@@ -904,8 +906,8 @@
     $("llmApiKey").value = llm.api_key || "";
     $("chkLlmAutoLaunch").checked = !!llm.auto_launch;
     $("chkLlmStopExit").checked = llm.stop_on_exit !== false;
-    if ($("llmModelFileSelect") && llm.model_file) {
-      $("llmModelFileSelect").value = llm.model_file;
+    if ($("llmModelFileSelect")) {
+      $("llmModelFileSelect").value = llm.model_file || "";
     }
 
     renderPairList("snippetRows", cfg.snippets || [], "trigger", "expansion", "呼び出しトリガー", "展開する定型文");
@@ -1694,6 +1696,9 @@
       delBtn.textContent = "削除";
       delBtn.addEventListener("click", () => {
         gameProfiles = gameProfiles.filter((x) => x.id !== gp.id);
+        if ($("gpEditId").value === gp.id) {
+          resetGameProfileForm();
+        }
         renderGameProfiles();
         saveNow();
       });
@@ -1951,6 +1956,7 @@
   $("chkTtsDmOnly").addEventListener("change", saveNow);
   $("chkTtsReadWithoutWinNotif").addEventListener("change", saveNow);
   $("chkTtsReadSender").addEventListener("change", saveNow);
+  $("chkTtsBackupVoice").addEventListener("change", saveNow);
   $("chkTtsSlangNormalize").addEventListener("change", saveNow);
   $("chkTtsUseMecari").addEventListener("change", () => {
     saveNow();
@@ -2805,10 +2811,19 @@
           repairPanel.className = "url-repair-box";
           repairPanel.style.display = expandedRepairIds.has(m.id) ? "flex" : "none";
 
+          const baseUrl = m.primary_url || "";
+          const baseSkip = !!m.skip_sha256;
+          const draftEdit = draftRepairEdits[m.id];
+          const keepDraft =
+            draftEdit && draftEdit.baseUrl === baseUrl && draftEdit.baseSkip === baseSkip;
+          if (!keepDraft) {
+            delete draftRepairEdits[m.id];
+          }
+
           const urlInp = document.createElement("input");
           urlInp.type = "text";
           urlInp.className = "input";
-          urlInp.value = m.primary_url || "";
+          urlInp.value = keepDraft ? draftEdit.url : baseUrl;
           urlInp.placeholder = "https://...";
 
           const mirNote = document.createElement("div");
@@ -2821,7 +2836,17 @@
           skipLbl.className = "checkbox-row small-check";
           const skipChk = document.createElement("input");
           skipChk.type = "checkbox";
-          skipChk.checked = !!m.skip_sha256;
+          skipChk.checked = keepDraft ? draftEdit.skip : baseSkip;
+          const saveDraft = () => {
+            draftRepairEdits[m.id] = {
+              baseUrl,
+              baseSkip,
+              url: urlInp.value,
+              skip: skipChk.checked,
+            };
+          };
+          urlInp.addEventListener("input", saveDraft);
+          skipChk.addEventListener("change", saveDraft);
           const skipSp = document.createElement("span");
           skipSp.textContent = "URL差し替え時はSHA-256検証をスキップ";
           skipLbl.appendChild(skipChk);
@@ -2841,6 +2866,7 @@
           testBtn.className = "btn-secondary btn-sm";
           testBtn.textContent = "URL疎通テスト";
           testBtn.addEventListener("click", () => {
+            saveDraft();
             statusTxt.textContent = "診断中...";
             send({ type: "CheckModelUrl", model_id: m.id, test_url: urlInp.value.trim() || null });
           });
@@ -2852,6 +2878,7 @@
           saveDlBtn.addEventListener("click", () => {
             const u = urlInp.value.trim();
             if (!u) return;
+            delete draftRepairEdits[m.id];
             send({ type: "SaveModelUrlOverride", model_id: m.id, primary_url: u, skip_sha256: skipChk.checked });
             send({ type: "DownloadModel", model_id: m.id, custom_url: null, custom_filename: null });
           });
@@ -2861,6 +2888,7 @@
           resetBtn.className = "btn-secondary btn-sm";
           resetBtn.textContent = "デフォルトURLに戻す";
           resetBtn.addEventListener("click", () => {
+            delete draftRepairEdits[m.id];
             send({ type: "ResetModelUrlOverride", model_id: m.id });
           });
 
@@ -3102,7 +3130,10 @@
           panicBtn.textContent = isPanicMode ? "🛡 セーフ中 (解除)" : "🛡 配信セーフ";
           panicBtn.className = "btn-secondary btn-sm" + (isPanicMode ? " btn-panic-on" : "");
         }
-        renderHistory();
+        if (prevHistoryPanic !== isPanicMode) {
+          prevHistoryPanic = isPanicMode;
+          renderHistory();
+        }
 
         const lockBtn = $("btnTargetLock");
         if (lockBtn) {
@@ -3180,7 +3211,7 @@
 
         updateModeButtons(ev.input_mode);
         updateActivationButtons(ev.activation_mode || "vad");
-        if (!isPanicMode) $("chkOverlayEnabled").checked = !!ev.overlay_visible;
+        $("chkOverlayEnabled").checked = !!ev.overlay_visible;
         break;
       }
       case "AudioDevices": {

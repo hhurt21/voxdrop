@@ -71,15 +71,21 @@ pub fn paste_text_guarded(
     }
     let (already_allowed, _) = check_target(guard);
     if guard.send_method == SendMethod::WindowMessage {
-        if text.is_empty() {
-            return Ok("WindowMessage モード: 空テキストをスキップしました".into());
-        }
         if let Some((top_hwnd, render_hwnd)) =
             window::find_discord_render_hwnd(&guard.allowed_processes)
         {
             let prev = window::get_foreground_hwnd_raw();
             let _ = window::focus_hwnd_ex(top_hwnd, false);
             let _ = uia::focus_discord_chat_input_no_mouse(&guard.allowed_processes, 300);
+            if text.is_empty() {
+                if press_enter && input::post_enter_window_message(render_hwnd).is_ok() {
+                    if !already_allowed && guard.restore_previous_window && prev != 0 {
+                        maybe_restore_ex(Some(prev), false);
+                    }
+                    return Ok("PostMessage Enter送信完了（SendInput不使用）".into());
+                }
+                return Ok("WindowMessage モード: 空テキストをスキップしました".into());
+            }
             if input::post_text_window_message(render_hwnd, text, press_enter).is_ok() {
                 if !already_allowed && guard.restore_previous_window && prev != 0 {
                     maybe_restore_ex(Some(prev), false);
@@ -87,7 +93,9 @@ pub fn paste_text_guarded(
                 return Ok("PostMessage送信完了（SendInput不使用）".into());
             }
         }
-        input::copy_text_to_clipboard_only(text)?;
+        if !text.is_empty() {
+            input::copy_text_to_clipboard_only(text)?;
+        }
         return Ok("SendInput不使用モード: クリップボードへコピーしました".into());
     }
     if guard.should_avoid_send_input(already_allowed) {
@@ -153,28 +161,42 @@ pub fn navigate_and_focus_discord_target(
             .and_then(|g| g.clone())
             .map(|(last_id, last_title)| last_id == target.id && !last_title.is_empty() && last_title == cur_title)
             .unwrap_or(false);
-        // Match against Discord's actual channel/DM title segments (before " - Discord"), not loose substring.
-        let title_head = cur_title
-            .rsplit_once(" - ")
-            .map(|(head, _)| head)
-            .unwrap_or(&cur_title);
-        let title_segments: Vec<String> = title_head
-            .split(['|', '•', '·'])
-            .map(|seg| {
-                let trimmed = seg.trim().trim_start_matches(['@', '#', '•', '*', '(', ')']);
-                discord::normalize_for_match(trimmed)
-            })
-            .filter(|s| !s.is_empty())
-            .collect();
+        let (title_srv, title_ch, title_dm) = uia::parse_discord_window_title(&cur_title);
         let norm_name = discord::normalize_for_match(&target.name);
-        let title_matches = (!norm_name.is_empty() && title_segments.iter().any(|s| s == &norm_name))
-            || target.passphrases.iter().any(|p| {
-                let np = discord::normalize_for_match(p);
-                !np.is_empty() && title_segments.iter().any(|s| s == &np)
-            });
-        // Also if Discord title is already a DM (`@username - Discord`) and target is user_only_dm
-        // that we already opened, we don't need to re-open the profile modal!
-        if same_as_last || title_matches {
+        let norm_srv = discord::normalize_for_match(&target.server_name);
+        let kind_and_server_match = match target.kind {
+            DiscordTargetKind::Dm | DiscordTargetKind::Mention => {
+                if let Some(dm) = title_dm.as_deref() {
+                    let ndm = discord::normalize_for_match(dm);
+                    (!norm_name.is_empty() && ndm == norm_name)
+                        || target
+                            .passphrases
+                            .iter()
+                            .any(|p| !p.trim().is_empty() && discord::normalize_for_match(p) == ndm)
+                } else {
+                    false
+                }
+            }
+            DiscordTargetKind::Channel => {
+                let ch_ok = if let Some(ch) = title_ch.as_deref() {
+                    let nch = discord::normalize_for_match(ch);
+                    (!norm_name.is_empty() && nch == norm_name)
+                        || target
+                            .passphrases
+                            .iter()
+                            .any(|p| !p.trim().is_empty() && discord::normalize_for_match(p) == nch)
+                } else {
+                    false
+                };
+                let srv_ok = norm_srv.is_empty()
+                    || title_srv
+                        .as_deref()
+                        .map(|s| discord::normalize_for_match(s) == norm_srv)
+                        .unwrap_or(false);
+                ch_ok && srv_ok
+            }
+        };
+        if same_as_last || kind_and_server_match {
             return Ok(format!(
                 "{} は既に開いています（高速送信）",
                 discord::target_display_label(Some(target))
@@ -489,11 +511,9 @@ pub fn send_to_discord_target(
         }
     }
 
-    // Ensure Discord is foreground and composer has focus when returning from another window or skipping nav
+    // Ensure Discord is foreground and composer has focus even if navigation was skipped while already on target.
     let (_, proc_name) = prepare_foreground(guard)?;
-    if !already_allowed || target.is_none() || !auto_navigate {
-        let _ = uia::focus_discord_chat_input(&guard.allowed_processes, 250);
-    }
+    let _ = uia::focus_discord_chat_input(&guard.allowed_processes, 250);
 
     let res = if chunks.is_empty() {
         if press_enter {
@@ -753,6 +773,10 @@ pub fn join_discord_voice_channel(
     navigate_delay_ms: u64,
 ) -> Result<String, String> {
     let display = label.trim();
+    if guard.send_method == SendMethod::NoSendInput {
+        return Err("送信方式が「完全セーフ (NoSendInput)」のためボイスチャンネル移動を実行できません".into());
+    }
+
     if let Some(t) = target {
         if let Some(link) = discord::build_deep_link(t) {
             discord::open_deep_link(&link)?;
@@ -760,10 +784,6 @@ pub fn join_discord_voice_channel(
             thread::sleep(Duration::from_millis(navigate_delay_ms.clamp(180, 1000)));
             return Ok(format!("ボイスチャンネル「{}」へ移動・接続しました", display));
         }
-    }
-
-    if guard.send_method == SendMethod::NoSendInput {
-        return Err("送信方式が「完全セーフ (NoSendInput)」のためボイスチャンネル移動を実行できません".into());
     }
 
     if from_quick_switcher {
